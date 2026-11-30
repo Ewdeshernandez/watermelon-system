@@ -115,8 +115,12 @@ def merge_builder_spec(setup: AcqSetup, spec: Dict[str, Any],
     - Sonda del tren que ya existe (mismo label canónico) → se conserva TAL CUAL
       (variable, origen Modbus, límites, ángulos reales de montaje).
     - Sonda nueva → se agrega con defaults de campo, BNC libre siguiente.
-    - Canal existente que el tren ya no tiene → se conserva y se reporta (nunca
-      se borra en silencio; quitarlo es decisión explícita en la tabla).
+    - Canal existente que el tren ya no tiene:
+        · si alimenta Live (variable o registro Modbus) → se conserva y se reporta
+          (`not_in_train`); quitarlo es decisión explícita en la tabla.
+        · si NO alimenta nada (sobrante de una sesión anterior o de un tren
+          dibujado antes) → se quita y se reporta (`removed`). El dibujo manda.
+    - BNC de sondas nuevas: el primer puerto libre desde 1 (sin huecos).
     - Máquina que lee del RACK (canales con origen Modbus): el rack define qué
       sondas existen → las sondas nuevas del tren NO se agregan, se reportan como
       `suggested` (el analista las agrega a mano si de verdad existen).
@@ -126,9 +130,28 @@ def merge_builder_spec(setup: AcqSetup, spec: Dict[str, Any],
         add_new = not any(c.modbus for c in setup.channels)
     new = copy.deepcopy(setup)
     built = spec_to_channels(spec)
+    in_train = {c.point_label.upper() for c in built}
+    # Velocidad Modbus (SPEEDn) = keyphasor del rack: cuenta como presente si el
+    # tren trae algún keyphasor.
+    has_kph = any(c.sensor_type == "keyphasor" for c in built)
+
+    def _outside(c) -> bool:
+        return c.point_label.upper() not in in_train and not (has_kph and c.sensor_type == "keyphasor"
+                                                               and c.modbus)
+
+    removed = [c.point_label for c in new.channels
+               if _outside(c) and not (c.modbus or c.variable)]
+    new.channels = [c for c in new.channels if c.point_label not in removed]
     have = {c.point_label.upper(): c for c in new.channels}
     used_bnc = {c.bnc_port for c in new.channels}
-    nxt = (max(used_bnc) if used_bnc else 0) + 1
+
+    def _free_bnc() -> int:
+        n = 1
+        while n in used_bnc:
+            n += 1
+        used_bnc.add(n)
+        return n
+
     added, matched, suggested = [], [], []
     for ch in built:
         if ch.point_label.upper() in have:
@@ -138,17 +161,10 @@ def merge_builder_spec(setup: AcqSetup, spec: Dict[str, Any],
             if ch.sensor_type != "keyphasor":
                 suggested.append(ch.point_label)
             continue
-        ch.bnc_port = nxt
-        nxt += 1
+        ch.bnc_port = _free_bnc()
         new.channels.append(ch)
         added.append(ch.point_label)
-    in_train = {c.point_label.upper() for c in built}
-    # Velocidad Modbus (SPEEDn) = keyphasor del rack: cuenta como presente si el
-    # tren trae algún keyphasor.
-    has_kph = any(c.sensor_type == "keyphasor" for c in built)
-    not_in_train = [c.point_label for c in setup.channels
-                    if c.point_label.upper() not in in_train
-                    and not (has_kph and c.sensor_type == "keyphasor")]
+    not_in_train = [c.point_label for c in new.channels if _outside(c)]
     new.layout = dict(spec)
     if not new.machine.name and spec.get("machines"):
         new.machine.name = spec["machines"][0].get("name") or new.machine.name
@@ -159,4 +175,4 @@ def merge_builder_spec(setup: AcqSetup, spec: Dict[str, Any],
     new.machine.n_bearings = sum(int(m.get("bearings") or 0) for m in spec.get("machines") or []) \
         or new.machine.n_bearings
     return new, {"added": added, "matched": matched, "not_in_train": not_in_train,
-                 "suggested": suggested}
+                 "suggested": suggested, "removed": removed}

@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.20"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.21"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -725,18 +725,18 @@ def main() -> int:
         tb.addAction(act_sync); tb.addAction(act_clear)
         _sep_tb.append(tb.addSeparator())
         lbl_modo = QtWidgets.QLabel(" Mode: "); lbl_modo.setStyleSheet("color:white;")
-        tb.addWidget(lbl_modo)
-        cb_run = QtWidgets.QComboBox(); cb_run.addItems(_mode_labels); tb.addWidget(cb_run)
+        a_lbl_modo = tb.addWidget(lbl_modo)
+        cb_run = QtWidgets.QComboBox(); cb_run.addItems(_mode_labels); a_cb_run = tb.addWidget(cb_run)
         _sep_tb.append(tb.addSeparator())
         _lbl_dest = QtWidgets.QLabel(" Destino: "); _lbl_dest.setStyleSheet("color:white;")
-        tb.addWidget(_lbl_dest)
+        a_lbl_dest = tb.addWidget(_lbl_dest)
         cb_dest = QtWidgets.QComboBox()
         cb_dest.addItems(["Puntual · captura local", "En línea · monitoreo continuo"])
         cb_dest.setToolTip("Puntual (por oportunidad): conectás el equipo un rato, grabás la\n"
                            "sesión al disco y la subís después. Sin alarmas 24/7.\n"
                            "En línea (continuo): equipo fijo, publica lecturas en vivo a\n"
                            "Watermelon System con alarmas y heartbeat.")
-        tb.addWidget(cb_dest)
+        a_cb_dest = tb.addWidget(cb_dest)
         # Badge del tipo de sesión (Puntual / En línea), visible siempre
         lbl_sess = QtWidgets.QLabel()
 
@@ -748,7 +748,7 @@ def main() -> int:
                 "background:%s;" % ("#27c08a" if _on else "#e6b93f"))
         cb_dest.currentIndexChanged.connect(_upd_sess_badge)
         _upd_sess_badge()
-        tb.addWidget(lbl_sess)
+        a_lbl_sess = tb.addWidget(lbl_sess)
         _sep_tb.append(tb.addSeparator())
         act_slowroll = QtGui.QAction("Set slow-roll", win)
         act_slowroll.setToolTip("Captura el vector 1X/2X de RUNOUT a la velocidad ACTUAL (en vivo).\n"
@@ -770,7 +770,7 @@ def main() -> int:
         _GENERIC_MACHINE = {"Rotor_Kit_Field", "Rotor_Kit", "Machine", "Rotor Kit", ""}
         _mach = QtWidgets.QLabel("·  nueva máquina")      # se actualiza en vivo con el nombre
         _mach.setStyleSheet("color:#9db6cd; font-family:'IBM Plex Mono',monospace; font-size:12px;")
-        tb.addWidget(_mach)
+        a_mach = tb.addWidget(_mach)
         tb.addSeparator()
         hdr_mode = QtWidgets.QLabel()                     # HARDWARE REAL / SIN HW (texto se setea abajo)
         tb.addWidget(hdr_mode)
@@ -788,6 +788,82 @@ def main() -> int:
         lbl_machine.setStyleSheet("font-size:13px;")
         tb.addWidget(lbl_machine)
 
+        # Auto-ajuste de la barra a la pantalla (maleta con pantalla chica / escala
+        # 125-150 %): nada se esconde detrás de la flecha ». Primero se compactan los
+        # selectores; si aún no cabe, sale el nombre de máquina (ya está en Machine)
+        # y la marca queda solo con la versión.
+        for _cb in (cb_run, cb_dest):
+            _cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            _cb.setMinimumContentsLength(16)
+        _brand_full = lbl_machine.text()
+        _brand_short = (f"<span style='color:#9db6cd;font-weight:600;'>v{__version__}&nbsp;</span>")
+
+        # Estado PROPIO de visibilidad: el QToolBar esconde por su cuenta lo que no
+        # cabe (flecha »), así que isHidden() no sirve para medir.
+        _tbs = {"data": False, "mach": True, "labels": True, "badge": True}
+
+        def _tb_need() -> int:
+            """Ancho que pide la barra con lo que DEBE verse ahora."""
+            def w(x):
+                return x.sizeHint().width() + 8
+            btn = lambda a: w(tb.widgetForAction(a))            # noqa: E731
+            need = btn(act_hw) + 16
+            if _tbs["data"]:
+                need += sum(btn(a) for a in (act_start, act_stop, act_save, act_sync, act_clear))
+                need += 16 * 3 + min(w(cb_run), cb_run.maximumWidth() + 8) \
+                    + min(w(cb_dest), cb_dest.maximumWidth() + 8) + 16
+                need += sum(w(x) for x in (lbl_modo, _lbl_dest)) if _tbs["labels"] else 0
+            if _tbs["badge"]:
+                need += w(lbl_sess)
+            need += 16 + (w(_mach) + 16 if _tbs["mach"] else 0)
+            need += w(hdr_mode) + w(hdr_status) + 16 + w(lbl_machine)
+            return need
+
+        def _fit_toolbar():
+            try:
+                avail = win.width() - 40
+                _tbs.update(mach=True, labels=True, badge=True)
+                lbl_machine.setText(_brand_full)
+                for _cb in (cb_run, cb_dest):
+                    _cb.setMinimumContentsLength(16); _cb.setMaximumWidth(16777215)
+                tb.setStyleSheet("")
+                for step in ("combos", "machine", "labels", "badge", "tight", "brand"):
+                    if os.environ.get("WM_DEV_SIZES"):
+                        print("DEV_TB", step, _tb_need(), avail)
+                    if _tb_need() <= avail:
+                        break
+                    if step == "combos":
+                        cb_run.setMinimumContentsLength(8); cb_dest.setMinimumContentsLength(15)
+                        for _cb in (cb_run, cb_dest):
+                            _cb.setMaximumWidth(200)
+                    elif step == "tight":
+                        tb.setStyleSheet("QToolButton { padding: 4px 8px; margin: 0 1px; }"
+                                         "QToolBar::separator { margin: 5px 3px; }")
+                    elif step == "machine":
+                        _tbs["mach"] = False             # el nombre ya está en Machine
+                    elif step == "labels":
+                        _tbs["labels"] = False
+                    elif step == "badge":
+                        _tbs["badge"] = False            # el selector Destino ya lo dice
+                    else:
+                        lbl_machine.setText(_brand_short)
+                # En un QToolBar se oculta con la ACCIÓN del widget, no con el widget.
+                a_mach.setVisible(_tbs["mach"])
+                a_lbl_sess.setVisible(_tbs["badge"])
+                for _x in (a_lbl_modo, a_lbl_dest):
+                    _x.setVisible(_tbs["data"] and _tbs["labels"])
+                tb.layout().invalidate()
+            except Exception:  # noqa: BLE001
+                pass
+
+        class _ResizeWatch(QtCore.QObject):
+            def eventFilter(self, _o, ev):      # noqa: N802 (API Qt)
+                if ev.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
+                    QtCore.QTimer.singleShot(0, _fit_toolbar)
+                return False
+        win._tb_watch = _ResizeWatch(win)
+        win.installEventFilter(win._tb_watch)
+
         # Toolbar contextual (opción a): acciones de DATOS (Start/Stop/Save/Upload/Delete)
         # + ajustes de adquisición (Mode/Destino) + sus separadores sólo se ven FUERA de
         # Configuration. En Configuration arriba queda limpio: sólo "Detect hardware" y la
@@ -795,8 +871,10 @@ def main() -> int:
         def _reveal_data_actions(on: bool):
             for _a in (act_start, act_stop, act_save, act_sync, act_clear, *_sep_tb):
                 _a.setVisible(bool(on))
-            for _wd in (lbl_modo, cb_run, _lbl_dest, cb_dest):
-                _wd.setVisible(bool(on))
+            for _wa in (a_lbl_modo, a_cb_run, a_lbl_dest, a_cb_dest):
+                _wa.setVisible(bool(on))
+            _tbs["data"] = bool(on)
+            QtCore.QTimer.singleShot(0, _fit_toolbar)
         _reveal_data_actions(False)
 
         # ---------------- Pestañas ----------------
@@ -3053,6 +3131,10 @@ def main() -> int:
                 _start = _form_to_setup()
                 if (_start.machine.name or "") in _GENERIC_MACHINE:
                     _start.machine.name = ""
+                # Máquina NUEVA: los sensores los define el tren del Constructor. No se
+                # arrastran los de la sesión anterior (salían BNC 21+ y sondas duplicadas).
+                _start.channels = []
+                _start.layout = {}
                 # El flujo arranca bloqueado (igual que antes): hay que construir el tren.
                 _cfg_send_init(_start, unlocked=0, step=0, built=False)
                 # Subidas pendientes (sin internet) + aviso de versión nueva publicada en la web.
@@ -3074,6 +3156,16 @@ def main() -> int:
             def _dev_snap():
                 try:
                     tabs.setCurrentWidget(cfg_outer)
+                    if os.environ.get("WM_DEV_SIZES"):
+                        print("DEV_MIN win", win.minimumSizeHint().width(), win.minimumSizeHint().height())
+                        for _ti in range(tabs.count()):
+                            _mh = tabs.widget(_ti).minimumSizeHint()
+                            print("DEV_MIN tab", tabs.tabText(_ti), _mh.width(), _mh.height())
+                    if os.environ.get("WM_DEV_TAB"):
+                        tabs.setCurrentIndex(int(os.environ["WM_DEV_TAB"]))
+                    if os.environ.get("WM_DEV_RESIZE"):
+                        _rw, _rh = (int(x) for x in os.environ["WM_DEV_RESIZE"].split("x"))
+                        win.showNormal(); win.setMinimumSize(1, 1); win.resize(_rw, _rh)
                     if os.environ.get("WM_DEV_JS") and _cfg.get("view") is not None:
                         _cfg["view"].view.page().runJavaScript(os.environ["WM_DEV_JS"])
                     QtCore.QTimer.singleShot(int(os.environ.get("WM_DEV_SNAP_DELAY", "2500")), lambda: (
