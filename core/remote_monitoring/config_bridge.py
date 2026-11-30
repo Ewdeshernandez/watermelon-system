@@ -68,6 +68,9 @@ def defaults_payload() -> Dict[str, Any]:
 def normalize(setup: AcqSetup) -> Dict[str, Any]:
     """AcqSetup → dict para la página (con bandas por defecto si faltan)."""
     d = setup_to_dict(setup)
+    acq = d.setdefault("acquisition", {})
+    if not acq.get("samples_per_rev"):
+        acq["samples_per_rev"] = 128          # estándar Bently (órbita limpia, ~50X)
     mb = dict(MEASURE_BAND_DEFAULTS)
     mb.update(d.get("measure_band") or {})
     d["measure_band"] = mb

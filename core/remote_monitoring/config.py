@@ -201,7 +201,7 @@ class AcquisitionParams:
     lines: int = 1600              # líneas de resolución → Δf
     averages: int = 4              # promedios espectrales
     window: str = "hanning"        # ventana FFT
-    samples_per_rev: int = 0       # muestreo síncrono (0 = auto)
+    samples_per_rev: int = 128     # muestreo síncrono — 128 = estándar Bently (0 = auto)
     waveform_mode: str = "synchronous"   # synchronous | asynchronous
     orders: List[float] = field(default_factory=lambda: [1.0, 2.0])  # 1X, 2X por defecto (ADRE)
     freq_unit: str = "cpm"         # cpm | hz — preferencia de display (CPM por defecto)
