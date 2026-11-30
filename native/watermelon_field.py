@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.16"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.17"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -80,14 +80,33 @@ def _logo_data_uri() -> str:
     return uri
 
 
+def real_stream_config(m, cfg, chassis: str):
+    """StreamConfig de una máquina del formulario para el hardware real: chasis +
+    rango de voltaje por canal (en DC el bias de la sonda suma al rango; ±5 V
+    saturaría el gap ~-9.5 V; el driver coacciona al rango válido del módulo)."""
+    cfg.chassis_name = chassis or "cDAQ1"
+    for ch, s in zip(cfg.channels, m.sensors):
+        if (ch.coupling or "").upper() == "DC":
+            bias = abs(float(getattr(s, "gap", 0.0) or 0.0))
+            floor = 16.0 if getattr(s, "kind", "") in ("prox", "keyphasor") else 5.0
+            ch.voltage_range = max(floor, bias * 1.5 + 2.0)
+    return cfg
+
+
 def build_agent(args) -> AcqAgent:
+    from core.remote_monitoring.ni_stream_source import NIStreamSource
     # Máquina simulada editable (archivo JSON de la biblioteca) — v0.4
     if getattr(args, "machine_file", ""):
         from core.remote_monitoring.sim_machine import SimMachine
         m = SimMachine.load(args.machine_file)
         args.fs = m.fs                     # la máquina manda el muestreo
         args.machine = m.name
-        return AcqAgent(SimulatedStreamSource(m.to_stream_config()), instance_id=m.name)
+        cfg = m.to_stream_config()
+        if args.sim:                       # solo si la app se abrió en modo prueba (--sim)
+            return AcqAgent(SimulatedStreamSource(cfg), instance_id=m.name)
+        # HARDWARE REAL (regla: nunca simular en silencio). Antes "Apply & measure" y
+        # abrir una máquina guardada rearmaban SIEMPRE una fuente simulada.
+        return AcqAgent(NIStreamSource(real_stream_config(m, cfg, args.chassis)), instance_id=m.name)
 
     # Banco de pruebas: escenario sim con nombre (proximidad/accel/velocidad/faults)
     if getattr(args, "scenario", ""):
@@ -115,7 +134,6 @@ def build_agent(args) -> AcqAgent:
     if args.sim or getattr(args, "defect", ""):
         source = SimulatedStreamSource(cfg)
     else:
-        from core.remote_monitoring.ni_stream_source import NIStreamSource
         source = NIStreamSource(cfg)
     return AcqAgent(source, instance_id=args.machine)
 

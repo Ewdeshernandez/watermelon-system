@@ -24,6 +24,22 @@ from core.modal.acq_backend import _build_phys_channel, _nearest_valid_rate
 from core.remote_monitoring.stream_source import StreamConfig, StreamSource
 
 
+def phys_channel_for(chassis: str, ch, dev_names) -> str:
+    """Canal físico del BNC. Usa '<chasis>Mod<slot>/ai<i>' si ese módulo existe; si
+    el chasis tiene otro nombre en el driver (p. ej. 'cDAQ9185-1F2A3BMod1'), toma el
+    ÚNICO dispositivo que termina en 'Mod<slot>'. Sin lista de dispositivos → nombre
+    por defecto (el driver dará un error claro si no existe)."""
+    default = _build_phys_channel(chassis, ch)
+    names = list(dev_names or [])
+    want = f"{chassis}Mod{ch.module_slot}"
+    if not names or want in names:
+        return default
+    hits = [n for n in names if n.endswith(f"Mod{ch.module_slot}")]
+    if len(hits) == 1:
+        return f"{hits[0]}/ai{ch.channel_index}"
+    return default
+
+
 class NIStreamSource(StreamSource):
     """Streaming continuo desde el chasis NI vía nidaqmx.
 
@@ -53,10 +69,15 @@ class NIStreamSource(StreamSource):
         fs = _nearest_valid_rate(cfg.sample_rate_hz)
         chunk = cfg.block_samples
 
+        try:
+            from nidaqmx.system import System as _Sys
+            dev_names = [d.name for d in _Sys.local().devices]
+        except Exception:  # noqa: BLE001
+            dev_names = []
         task = nidaqmx.Task()
         try:
             for ch in cfg.channels:
-                phys = _build_phys_channel(cfg.chassis_name, ch)
+                phys = phys_channel_for(cfg.chassis_name, ch, dev_names)
                 coup = (ch.coupling or "").upper()
                 if coup == "IEPE":
                     task.ai_channels.add_ai_accel_chan(
