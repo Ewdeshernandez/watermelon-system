@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.24"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.25"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2829,20 +2829,16 @@ def main() -> int:
             QtCore.QTimer.singleShot(1200, lambda: _cfg_sync_widgets() if _tok == _cfg["tok"] else None)
 
         def _cfg_library():
-            items = []
-            try:
-                from core.remote_monitoring.config import list_setups as _ls_local
-                for _n in _ls_local():
-                    items.append({"id": f"acq:{_n}", "label": f"{_n}  ·  this PC"})
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                _have = {i["label"].split("  ·  ")[0] for i in items}
-                for _n in (list_machines() or []):
-                    if _n not in _have:
-                        items.append({"id": f"lib:{_n}", "label": f"{_n}  ·  this PC (library)"})
-            except Exception:  # noqa: BLE001
-                pass
+            """Máquinas para "Load": primero las de la NUBE (la fuente única), después
+            las de este PC que NO están en la nube. Una copia local de una máquina que
+            ya está en la nube no se repite (antes salían muchos "Rotor Kit")."""
+            import re as _re
+
+            def _k(n):
+                return _re.sub(r"[^a-z0-9]", "", str(n or "").lower())
+
+            cloud, local = [], []
+            seen = set()
             try:
                 from core.remote_monitoring.config import _rm_client, _RM_SETUPS_TABLE
                 _c = _rm_client()
@@ -2851,13 +2847,31 @@ def main() -> int:
                     for _r in _res.data or []:
                         _m = _r.get("metadata") or {}
                         _v = _m.get("_version")
-                        items.append({"id": f"cloud:{_r['id']}",
-                                      "label": f"☁ {_r.get('name') or _r['id']}  ·  "
+                        _nm = (_m.get("machine") or {}).get("name") or _r.get("name") or _r["id"]
+                        seen.update({_k(_r["id"]), _k(_r.get("name")), _k(_nm)})
+                        cloud.append({"id": f"cloud:{_r['id']}",
+                                      "label": f"☁ {_nm}  ·  "
                                                f"{('v' + str(_v)) if _v else 'unversioned'}  ·  "
                                                f"{'online' if _m.get('mode') == 'online' else 'spot'}"})
             except Exception:  # noqa: BLE001
                 pass
-            return items
+            try:
+                from core.remote_monitoring.config import list_setups as _ls_local
+                for _n in _ls_local():
+                    if _k(_n) not in seen:
+                        seen.add(_k(_n))
+                        local.append({"id": f"acq:{_n}", "label": f"{_n}  ·  this PC"})
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                for _n in (list_machines() or []):
+                    if _k(_n) not in seen and _n not in _GENERIC_MACHINE:
+                        seen.add(_k(_n))
+                        local.append({"id": f"lib:{_n}", "label": f"{_n}  ·  this PC (library)"})
+            except Exception:  # noqa: BLE001
+                pass
+            return sorted(cloud, key=lambda i: i["label"].lower()) + \
+                sorted(local, key=lambda i: i["label"].lower())
 
         def _cfg_versions(sid):
             if not sid:
@@ -3111,7 +3125,14 @@ def main() -> int:
                                        "toast": "Fix Validation errors before measuring"})
                     return
                 _cfg_sync_widgets()
+                _cfg["view"].send({"wm": "toast", "text": "Preparando la medición…"})
                 do_apply()
+                if pending.get("path"):
+                    # La ventana se rearma con la máquina nueva: la configuración
+                    # sigue cargada y se abre directo Live (antes volvía vacía).
+                    pending["cfg"] = {"setup": _cfg.get("setup"), "sid": _cfg.get("sid"),
+                                      "base": _cfg.get("base")}
+                    pending["tab"] = "Live"
 
         if not os.environ.get("WM_LEGACY_CONFIG"):
             try:
@@ -3131,12 +3152,20 @@ def main() -> int:
                 _start = _form_to_setup()
                 if (_start.machine.name or "") in _GENERIC_MACHINE:
                     _start.machine.name = ""
-                # Máquina NUEVA: los sensores los define el tren del Constructor. No se
-                # arrastran los de la sesión anterior (salían BNC 21+ y sondas duplicadas).
-                _start.channels = []
-                _start.layout = {}
-                # El flujo arranca bloqueado (igual que antes): hay que construir el tren.
-                _cfg_send_init(_start, unlocked=0, step=0, built=False)
+                _carry = pending.pop("cfg", None)
+                if _carry and _carry.get("setup"):
+                    # Rearme tras "Medir": la misma máquina sigue cargada.
+                    from core.remote_monitoring.config import setup_from_dict as _sfd0
+                    _cfg_send_init(_sfd0(_carry["setup"]), sid=_carry.get("sid"),
+                                   base=_carry.get("base"), unlocked=6, step=6, built=True)
+                    _built["ok"] = True
+                else:
+                    # Máquina NUEVA: los sensores los define el tren del Constructor. No
+                    # se arrastran los de la sesión anterior (salían BNC 21+ duplicados).
+                    _start.channels = []
+                    _start.layout = {}
+                    # El flujo arranca bloqueado: hay que construir el tren.
+                    _cfg_send_init(_start, unlocked=0, step=0, built=False)
                 # Subidas pendientes (sin internet) + aviso de versión nueva publicada en la web.
                 _cfg["timer"] = QtCore.QTimer(win)
                 _cfg["timer"].setInterval(120_000)
@@ -3166,7 +3195,9 @@ def main() -> int:
                     if os.environ.get("WM_DEV_RESIZE"):
                         _rw, _rh = (int(x) for x in os.environ["WM_DEV_RESIZE"].split("x"))
                         win.showNormal(); win.setMinimumSize(1, 1); win.resize(_rw, _rh)
-                    if os.environ.get("WM_DEV_JS") and _cfg.get("view") is not None:
+                    if os.environ.get("WM_DEV_JS") and _cfg.get("view") is not None \
+                            and not pending.get("dev_js_done"):
+                        pending["dev_js_done"] = True        # solo en la 1ª ventana
                         _cfg["view"].view.page().runJavaScript(os.environ["WM_DEV_JS"])
                     QtCore.QTimer.singleShot(int(os.environ.get("WM_DEV_SNAP_DELAY", "2500")), lambda: (
                         win.grab().save(os.environ["WM_DEV_SNAPSHOT"]), print("DEV_SNAPSHOT saved")))
@@ -5722,6 +5753,12 @@ def main() -> int:
         win._timer = timer
         # Si venimos de "Open saved session…": al terminar de armar la ventana (ya con los
         # canales del run), auto-reproducí la grabación → precarga Bode/Polar/Órbita/etc.
+        _go_tab = pending.pop("tab", None)
+        if _go_tab:
+            for _ti in range(tabs.count()):
+                if tabs.tabText(_ti) == _go_tab:
+                    QtCore.QTimer.singleShot(300, lambda i=_ti: tabs.setCurrentIndex(i))
+                    break
         _rpdir = pending.pop("replay", None)
         if _rpdir:
             QtCore.QTimer.singleShot(350, lambda d=_rpdir: _open_recording(d))
