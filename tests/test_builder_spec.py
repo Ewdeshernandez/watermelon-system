@@ -74,3 +74,24 @@ def test_typed_casing_labels():
     assert canonical_label("4YA") == "4Y_A"
     assert canonical_label("4XV") == "4X_V"
     assert display_label("4Y_V") == "4YV"
+
+
+def test_rebuild_drops_leftovers_not_feeding_live():
+    """Sobrantes de una sesión anterior (sin variable ni Modbus) no se arrastran:
+    el tren dibujado manda y los BNC nuevos arrancan en 1."""
+    from core.remote_monitoring.config import AcqSetup, MachineConfig
+    old = spec_to_channels({"sensors": [{"n": "1XA", "k": "accel"}, {"n": "1YA", "k": "accel"},
+                                        {"n": "KPH", "k": "kph"}]})
+    for i, c in enumerate(old):
+        c.bnc_port = 21 + i
+    live = spec_to_channels({"sensors": [{"n": "9XD", "k": "prox", "ang": "45°R"}]})[0]
+    live.variable, live.bnc_port = "9XD Bomba", 8
+    setup = AcqSetup(machine=MachineConfig(name="Rotor Kit"), channels=old + [live])
+    one = {"machines": [{"type": "rotor", "name": "Rotor", "bearings": 1}],
+           "sensors": [{"n": "KPH", "k": "kph"}, {"n": "1YD", "k": "prox", "ang": "45°L"},
+                       {"n": "1XD", "k": "prox", "ang": "45°R"}]}
+    new, rep = merge_builder_spec(setup, one)
+    assert sorted(rep["removed"]) == ["1X_A", "1Y_A"]
+    assert rep["not_in_train"] == ["9X_D"]                 # alimenta Live → se queda
+    labels = {c.point_label: c.bnc_port for c in new.channels}
+    assert labels == {"KPH": 21, "9X_D": 8, "1Y_D": 1, "1X_D": 2}
