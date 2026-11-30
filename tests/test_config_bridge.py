@@ -54,4 +54,4 @@ def test_versions_view():
     v = cb.versions_view([{"version": 3, "status": "draft", "origin": "field", "author": "tech",
                            "created_at": "2026-11-22T10:00:00", "base_version": 2}])
     assert v[0] == {"v": 3, "st": "draft", "org": "field", "by": "tech", "when": "2026-11-22 10:00",
-                    "note": "", "node": "", "base": 2}
+                    "note": "", "node": "", "base": 2, "stale": False}

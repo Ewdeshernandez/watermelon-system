@@ -119,6 +119,11 @@ td input[type=number]{width:70px}
 .pill{font:700 10px var(--f-mono);letter-spacing:.05em;text-transform:uppercase;padding:2px 7px;border-radius:999px;border:1px solid var(--line);color:var(--mute);justify-self:start}
 .pill.published{color:var(--ok);border-color:currentColor}.pill.draft{color:var(--warn);border-color:currentColor}
 .pill.superseded,.pill.rejected{opacity:.65}
+.vr .stale{color:var(--warn);font-weight:600}
+.notice{display:flex;gap:12px;align-items:center;padding:9px 14px;background:color-mix(in srgb,var(--warn) 14%,var(--panel));border-bottom:1px solid color-mix(in srgb,var(--warn) 45%,var(--line));color:var(--ink);font-size:13px}
+.notice[hidden]{display:none}
+.notice .dot{width:9px;height:9px;border-radius:50%;background:var(--warn);flex:none}
+.notice .tx{flex:1;min-width:0}
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);background:var(--panel)}
 .actions .sp{flex:1}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#0b1f3a;color:#fff;padding:10px 16px;border-radius:10px;font-weight:600;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.3);z-index:20;max-width:90vw}
@@ -136,6 +141,7 @@ td input[type=number]{width:70px}
     <span class="badge src" id="tbSrc"></span>
     <span class="badge spot" id="tbMode"></span>
   </div>
+  <div class="notice" id="notice" role="status" hidden></div>
   <div class="body">
     <nav class="rail" id="rail" aria-label="Configuration steps"></nav>
     <section class="main" id="main" aria-live="polite"><div class="loading">Loading configuration…</div></section>
@@ -175,12 +181,13 @@ window.wmReceive=function(m){
   if(m.wm==='init'){
     S=m.setup; LIB=m.library||[]; V=m.versions||[]; D=m.defaults||D; CUR=m.current||'';
     unlocked=(m.unlocked==null?6:m.unlocked); built=!!m.built; step=(m.step==null?0:m.step);
-    selCh=0; FIND=null; REPORT=null; render();
+    selCh=0; FIND=null; REPORT=null; showNotice(null); render();
   } else if(m.wm==='setup'){
     S=m.setup; if(m.report){ REPORT=m.report; built=true; unlocked=Math.max(unlocked,2); }
     if(selCh>=S.channels.length) selCh=0; FIND=null; render(); changed();
   } else if(m.wm==='findings'){ FIND=m.findings||[]; if(step===5) stepValidation(); renderActions(); }
   else if(m.wm==='versions'){ V=m.versions||[]; render(); }
+  else if(m.wm==='notice'){ showNotice(m); }
   if(m.toast) toast(m.toast);
   if(m.wm==='toast') toast(m.text||'');
 };
@@ -203,6 +210,9 @@ function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function disp(l){return (l||'').replace(/_/g,'');}
 function canon(n){var m=/^(\d+)([XYHVZ])D([ab]?)$/i.exec((n||'').trim());return m?m[1]+m[2].toUpperCase()+'_D'+m[3].toLowerCase():(n||'').trim();}
+function showNotice(m){var n=$('notice');if(!n)return;if(!m||!m.text){n.hidden=true;n.innerHTML='';return;}
+  n.innerHTML='<span class="dot"></span><span class="tx">'+esc(m.text)+'</span>'+(m.load?'<button class="btn sm next" id="nLoad">'+esc(m.label||'Load')+'</button>':'')+'<button class="btn sm ghost" id="nX" aria-label="Dismiss">Dismiss</button>';
+  n.hidden=false;on('nLoad','click',function(){n.hidden=true;act('load',{id:m.load});});on('nX','click',function(){n.hidden=true;});}
 function toast(t){if(!t)return;var d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},3000);}
 function num(v){var f=parseFloat(v);return isNaN(f)?0:f;}
 function fld(lbl,html,grow){return '<div class="fld'+(grow?' grow':'')+'">'+(lbl?'<label>'+lbl+'</label>':'')+html+'</div>';}
@@ -489,7 +499,7 @@ function stepSummary(){
     (S.mode==='online'?'<b>Publish v'+nv+'</b> sends it to the online node'+(S.source==='modbus'?' (the site collector downloads the generated Modbus map)':'')+'. The node confirms “applied vN”.':'<b>Publish v'+nv+'</b> makes it available in the field app under Load (cloud ☁).');
   var vers=V.map(function(v){var acts='';
       if(HOST==='web'&&v.st==='draft') acts='<span class="acts"><button class="btn sm next" data-acc="'+v.v+'">Accept &amp; publish</button><button class="btn sm" data-rej="'+v.v+'">Reject</button><button class="btn sm ghost" data-ld="'+v.v+'">Open</button></span>';
-      return '<div class="vr"><span class="v">v'+esc(v.v)+'</span><span class="pill '+esc(v.st)+'">'+esc(v.st)+'</span><span class="mb">'+esc(v.org)+'</span><span style="min-width:0">'+esc(v.note)+' <span class="mb">· '+esc(v.by)+' · '+esc(v.when)+(v.node?' · node '+esc(v.node):'')+'</span></span>'+acts+'</div>';}).join('');
+      return '<div class="vr"><span class="v">v'+esc(v.v)+'</span><span class="pill '+esc(v.st)+'">'+esc(v.st)+'</span><span class="mb">'+esc(v.org)+'</span><span style="min-width:0">'+(v.stale?'<span class="stale">'+(v.base?'based on v'+esc(v.base)+', not the published version':'built apart from the published version')+' · </span>':'')+esc(v.note)+' <span class="mb">· '+esc(v.by)+' · '+esc(v.when)+(v.node?' · node '+esc(v.node):'')+'</span></span>'+acts+'</div>';}).join('');
   $('main').innerHTML='<div class="sumhdr"><div class="t">'+esc(m.name||'—')+'<span>'+esc(m.machine_type||'')+'</span></div><div class="m">tag '+esc(m.tag||'—')+' · client '+esc(m.client||'—')+' · '+esc(m.location||'—')+'  |  RPM '+m.rpm_nominal+' · '+esc(m.rotation)+' · '+esc(m.bearing_type)+' · '+nBearings()+' bearings  |  Sampling '+(S.sampling_hz||autoFs())+' Hz · '+esc(a.waveform_mode)+' · '+a.averages+' avg · '+esc((a.freq_unit||'').toUpperCase())+'  |  '+(S.mode==='online'?'online':'spot')+' · source '+(S.source==='modbus'?'Modbus '+esc(g.modbus.server_ip||''):'NI node')+' · Live '+esc(S.instance_id||'—')+'</div></div>'+
     '<div class="tbl"><table><thead><tr>'+['Channel','Brg','Type','BNC','Sensit','Unit','Coupling','Angle','Side','FullScale','Gap','Alarm','Danger','Fmin','Fmax','Lines','Keyphasor','Pair','Active','Live variable','Modbus'].map(function(h){return '<th>'+h+'</th>';}).join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>'+
     '<div class="sub">Versions (cloud)</div>'+(vers?'<div class="vers">'+vers+'</div>':'<div class="hint">No versions yet — this machine has not been saved to the cloud.</div>')+

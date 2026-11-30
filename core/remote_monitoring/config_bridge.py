@@ -119,6 +119,7 @@ def n_errors(fs: List[Dict[str, str]]) -> int:
 
 def versions_view(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
+    pub = next((int(r.get("version") or 0) for r in (rows or []) if r.get("status") == "published"), None)
     for r in rows or []:
         when = str(r.get("published_at") or r.get("created_at") or "")[:16].replace("T", " ")
         node = r.get("node_status") or ""
@@ -127,5 +128,8 @@ def versions_view(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out.append({"v": r.get("version"), "st": r.get("status"), "org": r.get("origin"),
                     "by": r.get("published_by") or r.get("author") or "", "when": when,
                     "note": r.get("note") or "", "node": node,
-                    "base": r.get("base_version")})
+                    "base": r.get("base_version"),
+                    # borrador que NO parte de la publicada actual → revisar diferencias
+                    "stale": bool(r.get("status") == "draft" and pub is not None
+                                  and r.get("base_version") != pub)})
     return out
