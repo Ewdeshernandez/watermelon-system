@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.21"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.22"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -5623,6 +5623,46 @@ def main() -> int:
         except Exception as _le:  # noqa: BLE001
             live_skin = None
             print("Live skin no disponible (QtWebEngine?):", _le)
+
+        def _live_machine_payload():
+            """Tren + cojinetes + canales de la máquina CONFIGURADA (nada de muestra)."""
+            st = _cfg.get("setup") or {}
+            m = st.get("machine") or {}
+            chans = st.get("channels") or []
+            brg = {}
+            lanes = []
+            for c in chans:
+                lab = str(c.get("point_label") or "").replace("_", "")
+                if not lab:
+                    continue
+                lanes.append(lab)
+                if c.get("sensor_type") == "keyphasor":
+                    continue
+                n = int(c.get("plane") or 0)
+                if n > 0:
+                    brg.setdefault(n, []).append(lab)
+            # Y antes que X (convención Bently)
+            _ord = lambda l: (0 if "Y" in l[1:3] else 1 if "X" in l[1:3] else 2, l)  # noqa: E731
+            bearings = [{"name": f"Cojinete {n}", "sub": "/".join(sorted(v, key=_ord))}
+                        for n, v in sorted(brg.items())]
+            machines = [{"name": mm.get("name") or "", "bearings": int(mm.get("bearings") or 0)}
+                        for mm in ((st.get("layout") or {}).get("machines") or [])]
+            return {"name": m.get("name") or "", "rpm": m.get("rpm_nominal") or 0,
+                    "machines": machines, "bearings": bearings, "lanes": lanes,
+                    "idle": not act_stop.isEnabled()}
+
+        def _live_machine_tick():
+            if live_skin is None:
+                return
+            try:
+                live_skin.push_machine(_live_machine_payload())
+            except Exception:  # noqa: BLE001
+                pass
+        if live_skin is not None:
+            _lm_timer = QtCore.QTimer(win)
+            _lm_timer.timeout.connect(_live_machine_tick)
+            _lm_timer.start(1000)
+            win._lm_timer = _lm_timer
 
         # Auto-subida de pendientes (hilo de fondo; no congela la UI; no sube adquiriendo)
         def _auto_upload():

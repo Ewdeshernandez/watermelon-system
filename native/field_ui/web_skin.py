@@ -76,6 +76,14 @@ class FieldSkin(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    def push_machine(self, payload: dict) -> None:
+        """Máquina configurada (tren + cojinetes + canales) y si está en reposo."""
+        try:
+            js = "window.applyMachine && window.applyMachine(" + json.dumps(payload) + ")"
+            self.view.page().runJavaScript(js)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _sim_payload(self) -> dict:
         self._ph += 0.33
         x = np.linspace(0.0, 1.0, _N)
