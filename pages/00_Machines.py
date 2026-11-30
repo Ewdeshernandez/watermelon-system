@@ -188,6 +188,18 @@ if val and val.get("ts") and val["ts"] != SS.get("mc_last_ts"):
             setup = setup_from_dict(row["spec"])
             _init_for(sid, _fleet(), step=6, setup=setup,
                       toast=f"Published v{ver}" + _sync_live(setup))
+        elif pr.get("conflict") and row:
+            # Borrador que no parte de la publicada (p. ej. subido desde campo con una
+            # versión vieja): se abre, se revisa y se publica a conciencia.
+            pub = sv.published_version(sv.list_versions(sid))
+            d = sv.diff_specs((next((r for r in sv.list_versions(sid)
+                                     if int(r.get("version") or 0) == int(pub or 0)), {}) or {}).get("spec"),
+                              row["spec"])
+            n = len(d["added"]) + len(d["removed"]) + len(d["changed"]) + len(d["machine"])
+            base = row.get("base_version")
+            _push(_versions_msg(
+                f"v{ver} was built from {('v' + str(base)) if base else 'outside the cloud'}, but v{pub} is "
+                f"published ({n} differences). Open v{ver}, review it, then Publish to replace v{pub}."))
         else:
             _push(_versions_msg(f"Not published: {pr.get('reason')}"))
     elif name == "reject" and sid:

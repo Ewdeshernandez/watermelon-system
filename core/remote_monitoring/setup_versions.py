@@ -71,6 +71,53 @@ def publish_conflict(rows: List[Dict[str, Any]], draft: Dict[str, Any]) -> Optio
     return None
 
 
+def published_version(rows: List[Dict[str, Any]]) -> Optional[int]:
+    pub = published_row(rows)
+    return int(pub["version"]) if pub else None
+
+
+# base_version = 0 → "no parte de ninguna publicada" (máquina creada aparte con el
+# mismo nombre). publish_conflict lo trata como conflicto → nunca pisa en silencio.
+NOT_FROM_CLOUD = 0
+
+
+def plan_field_upload(rows: List[Dict[str, Any]], loaded_version: Optional[int],
+                      mode: str) -> Dict[str, Any]:
+    """Qué hace el campo al pulsar 'Save machine to Watermelon System'.
+
+    loaded_version = versión publicada que el campo cargó de la nube (None si la
+    máquina se armó en el PC / archivo / librería local). Devuelve
+    {base, publish, kind}: kind ∈ first | publish | online_draft | stale | name_clash.
+    Solo 'first' y 'publish' publican directo; el resto queda como borrador para
+    revisar en la web (sin sobrescritura silenciosa)."""
+    pub = published_version(rows)
+    if pub is None:
+        return {"base": None, "publish": True, "kind": "first", "published": None}
+    if loaded_version is None:
+        return {"base": NOT_FROM_CLOUD, "publish": False, "kind": "name_clash", "published": pub}
+    if int(loaded_version) != pub:
+        return {"base": int(loaded_version), "publish": False, "kind": "stale", "published": pub}
+    if mode == "online":
+        return {"base": pub, "publish": False, "kind": "online_draft", "published": pub}
+    return {"base": pub, "publish": True, "kind": "publish", "published": pub}
+
+
+def upload_message(plan: Dict[str, Any], draft_version: int, published_ok: bool = True,
+                   reason: str = "") -> str:
+    """Texto para el operador de campo tras subir."""
+    k, v, pub = plan.get("kind"), draft_version, plan.get("published")
+    if k in ("first", "publish"):
+        return (f"Saved to Watermelon System as v{v}" if published_ok
+                else f"Draft v{v} saved — not published: {reason}")
+    if k == "online_draft":
+        return f"Uploaded as draft v{v} — review and publish it on the web"
+    if k == "stale":
+        return (f"The web already has v{pub} (you loaded v{plan.get('base')}). Your changes were "
+                f"saved as draft v{v} — compare and publish on the web, or Load v{pub} here")
+    return (f"A machine with this name already exists in the cloud (v{pub}). Saved as draft v{v} "
+            f"— review it on the web before publishing")
+
+
 def _ch_map(spec: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return {str(c.get("point_label")): c for c in (spec.get("channels") or [])}
 
@@ -249,3 +296,69 @@ def baseline_from_current(setup_id: str, by: str = "import", client: Any = None)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "reason": f"{type(e).__name__}: {e}"}
     return {"ok": True, "version": 1}
+
+
+# ---------------------------------------------------------------------
+# Campo → nube (botón "Save machine to Watermelon System")
+# ---------------------------------------------------------------------
+def field_upload(setup: AcqSetup, sid: str, loaded_version: Optional[int], author: str = "field",
+                 client: Any = None) -> Dict[str, Any]:
+    """Sube la máquina desde el campo respetando la versión de la que partió.
+    Devuelve {ok, offline, text, reason, version, published, base}. `published`
+    = versión que queda publicada si este envío publicó (el campo la adopta como
+    nueva base); None si quedó como borrador."""
+    client = client or _rm_client()
+    if client is None:
+        return {"ok": False, "offline": True, "reason": "offline"}
+    if not versions_available(client):
+        # Antes del versionado: upsert directo (comportamiento original).
+        from core.remote_monitoring.config import save_setup_cloud
+        r = save_setup_cloud(setup)
+        return {"ok": bool(r.get("ok")), "offline": r.get("reason") == "offline",
+                "reason": r.get("reason"), "text": "Saved to Watermelon System",
+                "version": None, "published": None, "base": loaded_version}
+    rows = list_versions(sid, client)
+    plan = plan_field_upload(rows, loaded_version, setup.mode)
+    d = save_draft(setup, origin="field", author=author, setup_id=sid,
+                   base_version=plan["base"], note="from field app", client=client)
+    if not d.get("ok"):
+        return {"ok": False, "offline": False, "reason": d.get("reason")}
+    v = int(d["version"])
+    if plan["publish"]:
+        p = publish(sid, v, by=author, client=client)
+        ok = bool(p.get("ok"))
+        return {"ok": ok, "offline": False, "version": v, "published": v if ok else None,
+                "base": v if ok else loaded_version, "reason": p.get("reason"),
+                "text": upload_message(plan, v, ok, p.get("reason") or "")}
+    return {"ok": True, "offline": False, "version": v, "published": None,
+            "base": loaded_version, "text": upload_message(plan, v)}
+
+
+def _pending_path():
+    from core.remote_monitoring.config import _setups_dir
+    return _setups_dir().parent / "pending_cloud_upload.json"
+
+
+def queue_pending(setup: AcqSetup, sid: str, loaded_version: Optional[int]) -> None:
+    """Sin internet: deja la subida pendiente en disco (sobrevive a reinicios)."""
+    import json
+    p = _pending_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"sid": sid, "base": loaded_version, "at": _now(),
+                             "setup": setup_to_dict(setup)}, ensure_ascii=False), encoding="utf-8")
+
+
+def read_pending() -> Optional[Dict[str, Any]]:
+    import json
+    p = _pending_path()
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def clear_pending() -> None:
+    try:
+        _pending_path().unlink()
+    except FileNotFoundError:
+        pass
