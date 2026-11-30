@@ -499,7 +499,7 @@ function stepSummary(){
     '<td>'+esc(c.variable||'—')+'</td><td class="mb">'+((c.modbus&&c.modbus.Direct)?c.modbus.Direct.register:'—')+'</td></tr>';}).join('');
   var nv=(V.length?V[0].v:0)+1;
   var dest=HOST==='field'?
-    (S.mode==='online'?'Online machine: <b>Save machine to Watermelon System</b> uploads a <b>draft</b>; it is reviewed and published on the web, then the node applies it. Offline: saved locally and uploaded when the connection returns.':'Spot machine: <b>Save machine to Watermelon System</b> stores it in the cloud as the next version; it appears on the web under Machines.'):
+    (S.mode==='online'?'Online machine: <b>Guardar</b> uploads a <b>draft</b>; it is reviewed and published on the web, then the node applies it. Offline: saved locally and uploaded when the connection returns.':'Spot machine: <b>Guardar</b> stores it on this PC and in the cloud as the next version; it appears on the web under Machines.'):
     (S.mode==='online'?'<b>Publish v'+nv+'</b> sends it to the online node'+(S.source==='modbus'?' (the site collector downloads the generated Modbus map)':'')+'. The node confirms “applied vN”.':'<b>Publish v'+nv+'</b> makes it available in the field app under Load (cloud ☁).');
   var vers=V.map(function(v){var acts='';
       if(HOST==='web'&&v.st==='draft') acts='<span class="acts"><button class="btn sm next" data-acc="'+v.v+'">Accept &amp; publish</button><button class="btn sm" data-rej="'+v.v+'">Reject</button><button class="btn sm ghost" data-ld="'+v.v+'">Open</button></span>';
@@ -517,14 +517,21 @@ function stepSummary(){
 function renderActions(){
   if(!S){$('actions').innerHTML='';return;}
   var last=step>=6, nv=(V.length?V[0].v:0)+1, errs=(FIND||[]).filter(function(x){return x.level==='error';}).length;
-  var h='<button class="btn go" id="aApply">✓ Apply changes</button>'+(last?'':'<button class="btn next" id="aNext">Continuar →</button>')+'<span class="sp"></span>';
-  if(HOST==='field') h+='<button class="btn go" id="aCloud">Save machine to Watermelon System</button><button class="btn" id="aFile">💾 Save to file…</button><button class="btn red" id="aSave">Save configuration</button><button class="btn red" id="aMeasure">Apply &amp; measure</button>';
-  else h+='<button class="btn" id="aDraft">Save draft</button><button class="btn next" id="aPub"'+(errs?' disabled title="Fix Validation errors first"':'')+'>Publish v'+nv+'</button>';
+  // Campo: máximo 3 botones, UNA acción principal (Continuar mientras se arma la
+  // máquina, Medir cuando está completa). Los cambios se aplican solos; exportar /
+  // importar archivo vive en el menú File.
+  var ready=unlocked>=6, h='<span class="sp"></span>';
+  if(HOST==='field'){
+    if(ready) h+='<button class="btn ghost" id="aSave2" title="Saves on this PC and in Watermelon System (uploads later if offline)">Guardar</button>';
+    if(!last) h+='<button class="btn '+(ready?'':'next')+'" id="aNext">Continuar →</button>';
+    if(ready) h+='<button class="btn go" id="aMeasure"'+(errs?' title="Fix Validation errors first"':'')+'>Medir ▶</button>';
+  } else {
+    if(!last) h+='<button class="btn" id="aNext">Continuar →</button>';
+    h+='<button class="btn" id="aDraft">Save draft</button><button class="btn next" id="aPub"'+(errs?' disabled title="Fix Validation errors first"':'')+'>Publish v'+nv+'</button>';
+  }
   $('actions').innerHTML=h;
-  on('aApply','click',function(){act('apply');toast('Changes applied');});
   on('aNext','click',function(){var w=gateCheck(step);if(w){toast(w);return;}unlocked=Math.max(unlocked,step+1);go(step+1);});
-  on('aCloud','click',function(){act('save_cloud');});on('aFile','click',function(){act('save_file');});
-  on('aSave','click',function(){act('save_local');});on('aMeasure','click',function(){act('apply_measure');});
+  on('aSave2','click',function(){act('save');});on('aMeasure','click',function(){act('apply_measure');});
   on('aDraft','click',function(){act('save_draft');});on('aPub','click',function(){act('publish');});
 }
 function refreshTop(){
