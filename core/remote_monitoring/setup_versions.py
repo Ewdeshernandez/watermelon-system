@@ -327,9 +327,14 @@ def field_upload(setup: AcqSetup, sid: str, loaded_version: Optional[int], autho
     if plan["publish"]:
         p = publish(sid, v, by=author, client=client)
         ok = bool(p.get("ok"))
+        extra = ""
+        if ok:
+            # publicada → queda asignada a su cliente y con su activo de Live
+            from core.remote_monitoring.client_link import link_machine, link_message
+            extra = link_message(link_machine(setup, client))
         return {"ok": ok, "offline": False, "version": v, "published": v if ok else None,
                 "base": v if ok else loaded_version, "reason": p.get("reason"),
-                "text": upload_message(plan, v, ok, p.get("reason") or "")}
+                "text": upload_message(plan, v, ok, p.get("reason") or "") + extra}
     return {"ok": True, "offline": False, "version": v, "published": None,
             "base": loaded_version, "text": upload_message(plan, v)}
 

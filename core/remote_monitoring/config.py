@@ -112,7 +112,8 @@ class MachineConfig:
     # --- Ficha del activo (homólogo a la web / ADRE 408) ---
     machine_type: str = ""           # ej. "Turbogenerator", "Motor+Pump"
     tag: str = ""                    # tag / placa de la máquina
-    client: str = ""                 # cliente
+    client: str = ""                 # cliente (nombre visible)
+    client_id: str = ""              # id en Administración → Clientes (lo asigna al publicar)
     location: str = ""               # planta / ubicación
 
     def __post_init__(self) -> None:

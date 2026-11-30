@@ -163,7 +163,7 @@ var KCOL={proximity:'var(--c-prox)',velometer:'var(--c-vel)',accelerometer:'var(
 var MODES=[['estable','Steady'],['arranque','Startup'],['parada','Coastdown'],['arranque_parada','Startup / Coastdown']];
 var FAM={proximity:'prox',velometer:'vel',accelerometer:'accel'};
 
-var S=null, LIB=[], V=[], D={types:{},units:{}}, CUR='', unlocked=0, built=false, step=0, selCh=0;
+var S=null, LIB=[], V=[], CL=[], D={types:{},units:{}}, CUR='', unlocked=0, built=false, step=0, selCh=0;
 var FIND=null, REPORT=null, pendingDel=null, bFrame=null, vFrame=null;
 
 // ---------------- bridge ----------------
@@ -179,7 +179,7 @@ window.wmReceive=function(m){
   if(typeof m==='string'){ try{ m=JSON.parse(m); }catch(e){ return; } }
   if(!m||!m.wm) return;
   if(m.wm==='init'){
-    S=m.setup; LIB=m.library||[]; V=m.versions||[]; D=m.defaults||D; CUR=m.current||'';
+    S=m.setup; LIB=m.library||[]; V=m.versions||[]; CL=m.clients||[]; D=m.defaults||D; CUR=m.current||'';
     unlocked=(m.unlocked==null?6:m.unlocked); built=!!m.built; step=(m.step==null?0:m.step);
     selCh=0; FIND=null; REPORT=null; showNotice(null); render();
   } else if(m.wm==='setup'){
@@ -217,6 +217,13 @@ function toast(t){if(!t)return;var d=document.createElement('div');d.className='
 function num(v){var f=parseFloat(v);return isNaN(f)?0:f;}
 function fld(lbl,html,grow){return '<div class="fld'+(grow?' grow':'')+'">'+(lbl?'<label>'+lbl+'</label>':'')+html+'</div>';}
 function inp(id,val,type,extra){return '<input id="'+id+'" type="'+(type||'text')+'" value="'+esc(val)+'" '+(extra||'')+'>';}
+// Cliente: se ELIGE de los creados en Administración → Clientes (no se inventa).
+// Sin lista (sin internet y sin copia local) queda el texto libre de antes.
+function clientField(m){
+  if(!CL.length) return inp('mClient',m.client,'text','placeholder="client"');
+  var o=[['','— choose client —']].concat(CL.map(function(c){return [c.id,c.name];}));
+  return sel('mClient',o,m.client_id||'');
+}
 function sel(id,opts,val){return '<select id="'+id+'">'+opts.map(function(o){var v=Array.isArray(o)?o[0]:o,t=Array.isArray(o)?o[1]:o;
   return '<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(t)+'</option>';}).join('')+'</select>';}
 function on(id,ev,fn){var e=$(id);if(e)e.addEventListener(ev,fn);}
@@ -243,8 +250,8 @@ function renderRail(){
   });
 }
 function gateCheck(i){
-  if(i===0){var m=M(),miss=[];[['name',m.name],['tag',m.tag],['client',m.client],['location',m.location]].forEach(function(p){if(!(p[1]||'').trim())miss.push(p[0]);});
-    if(miss.length) return 'Complete in Machine: '+miss.join(', ')+' — before continuing.';}
+  if(i===0){var m=M(),miss=[];[['name',m.name],['tag',m.tag],['client',CL.length?m.client_id:m.client],['location',m.location]].forEach(function(p){if(!(p[1]||'').trim())miss.push(p[0]);});
+    if(miss.length) return 'Complete in Machine: '+miss.join(', ')+' — before continuing.'+(CL.length&&!m.client_id?' Client not in the list? Create it first on the web: Administración → Clientes.':'');}
   if(i===1 && !built) return 'Build the train in the Constructor (Construir máquina) before continuing.';
   return '';
 }
@@ -259,7 +266,8 @@ function stepMachine(){
    (HOST==='field'?'<button class="btn ghost" id="mFile">📁 Open file…</button>':'')+'<button class="btn ghost" id="mNew">+ New machine</button></div>'+
   '<div class="sub">Asset record</div>'+
   '<div class="row">'+fld('Machine name:',inp('mName',m.name,'text','placeholder="Nombra tu máquina (ej. SGT-300A, TG-1)"'),true)+fld('Type:',inp('mType',m.machine_type,'text','placeholder="e.g. Turbogenerator, Motor+Pump"'),true)+'</div>'+
-  '<div class="row">'+fld('Tag:',inp('mTag',m.tag,'text','placeholder="asset tag / nameplate"'),true)+fld('Client:',inp('mClient',m.client,'text','placeholder="client"'),true)+fld('Location:',inp('mLoc',m.location,'text','placeholder="plant / location"'),true)+'</div>'+
+  '<div class="row">'+fld('Tag:',inp('mTag',m.tag,'text','placeholder="asset tag / nameplate"'),true)+fld('Client:',clientField(m),true)+fld('Location:',inp('mLoc',m.location,'text','placeholder="plant / location"'),true)+'</div>'+
+  (CL.length&&!m.client_id?'<div class="hint">'+(m.client?'“'+esc(m.client)+'” is not a client yet. ':'')+'Pick the client. Not in the list? Create it first on the web: Administración → Clientes — the machine is assigned to it when you save.</div>':'')+
   '<div class="sub">Operation &amp; geometry</div>'+
   '<div class="row">'+fld('Mode:',sel('mOp',MODES,S.op_mode))+fld('RPM:',inp('mRpm',m.rpm_nominal,'number','min="0" max="60000" step="10"'))+
    fld('Rotation:',sel('mRot',['CCW','CW'],m.rotation))+fld('Bearing type:',sel('mBrg',['plain','tilting_pad','rolling','mixed'],m.bearing_type))+'</div>'+
@@ -283,7 +291,8 @@ function stepMachine(){
   // Sigue al nombre mientras nadie lo edite a mano; un id ya publicado no se toca.
   on('mName','input',function(e){var auto=!S.instance_id||S.instance_id===instSlug(m.name);m.name=e.target.value;if(auto){S.instance_id=instSlug(m.name);var f=$('mInst');if(f)f.value=S.instance_id;}});
   bindv('mName',function(v){m.name=v;});bindv('mType',function(v){m.machine_type=v;});bindv('mTag',function(v){m.tag=v;});
-  bindv('mClient',function(v){m.client=v;});bindv('mLoc',function(v){m.location=v;});
+  if(CL.length) on('mClient','change',function(e){var c=CL.filter(function(x){return x.id===e.target.value;})[0];m.client_id=c?c.id:'';m.client=c?c.name:'';changed();stepMachine();});
+  else bindv('mClient',function(v){m.client=v;});bindv('mLoc',function(v){m.location=v;});
   bindv('mOp',function(v){S.op_mode=v;S.acquisition.averages=(v==='estable'?4:1);});
   bindv('mRpm',function(v){m.rpm_nominal=v;},true);bindv('mRot',function(v){m.rotation=v;});bindv('mBrg',function(v){m.bearing_type=v;});
   bindv('mMon',function(v){S.mode=v;renderActions();});

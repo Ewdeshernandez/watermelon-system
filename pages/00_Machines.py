@@ -95,8 +95,10 @@ def _init_for(sid: Optional[str], fleet: List[Dict[str, Any]], step: Optional[in
     versions = sv.list_versions(sid) if sid else []
     SS["mc_sid"] = sid
     SS["mc_setup"] = cb.normalize(setup)
+    from core.remote_monitoring import client_link as _cl
     msg = cb.init_message(setup, host="web", library=_library(fleet), versions=versions,
-                          current_id=sid or "", step=step)
+                          current_id=sid or "", step=step,
+                          clients=_cl.choices(_cl.read_registry()))
     if toast:
         msg["toast"] = toast
     _push(msg)
@@ -133,6 +135,20 @@ if val and val.get("ts") and val["ts"] != SS.get("mc_last_ts"):
         return m
 
     def _sync_live(setup) -> str:
+        return _sync_instance(setup) + _link_client(setup)
+
+    def _link_client(setup) -> str:
+        # La máquina queda asignada a su cliente (Administración → Clientes).
+        from core.remote_monitoring.client_link import link_machine, link_message
+        try:
+            from core.clients import reload_registry
+            r = link_machine(setup, sync_live=False)
+            reload_registry()
+            return link_message(r)
+        except Exception as e:  # noqa: BLE001
+            return f" · client not assigned: {e}"
+
+    def _sync_instance(setup) -> str:
         # Machines = fuente ÚNICA: al publicar SIEMPRE se copia al activo que leen
         # Live, Rotodinámica, reportes, Report Center y la app (nunca borra).
         if not setup.instance_id:
