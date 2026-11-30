@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.18"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.19"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2991,6 +2991,17 @@ def main() -> int:
                 _cfg["view"].send({"wm": "findings", "findings": _cb.findings(_cfg["setup"] or {})})
             elif name == "apply":
                 _cfg_sync_widgets()
+            elif name == "save":
+                # UN solo Guardar: este PC (setup completo + librería) y la nube.
+                # Sin internet queda en cola y sube solo (ver _cfg_retry_pending).
+                _cfg_sync_widgets()
+                try:
+                    from core.remote_monitoring.config import save_setup as _save_local
+                    _save_local(_cfg_current_setup())
+                    save_to_library(read_form()); refresh_lib()
+                except Exception:  # noqa: BLE001
+                    pass
+                _cfg_save_cloud()
             elif name == "save_cloud":
                 _cfg_save_cloud()
             elif name == "save_local":
