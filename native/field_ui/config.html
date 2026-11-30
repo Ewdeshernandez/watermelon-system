@@ -414,7 +414,11 @@ function stepChannel(){
   var c=S.channels[selCh], kphs=S.channels.filter(function(x){return x.sensor_type==='keyphasor';}).map(function(x){return [x.point_label,disp(x.point_label)];});
   var pairs=S.channels.filter(function(x){return x!==c&&x.sensor_type==='proximity';}).map(function(x){return [x.point_label,disp(x.point_label)];});
   var units=(D.units[c.sensor_type]||[]).slice(); if(c.unit_native&&units.indexOf(c.unit_native)<0) units.unshift(c.unit_native);
-  var mb=Object.keys(c.modbus||{});
+  var mb=Object.keys(c.modbus||{}), isK=c.sensor_type==='keyphasor';
+  // Asociaciones por defecto (API 670): el ÚNICO keyphasor es la referencia de fase,
+  // y el par de órbita es la sonda X/Y del mismo cojinete.
+  var dKph=c.keyphasor_ref||(kphs.length===1?kphs[0][0]:'');
+  var dPair=c.pair_ref||((S.channels.filter(function(x){return x!==c&&x.sensor_type==='proximity'&&x.plane===c.plane&&x.direction&&c.direction&&x.direction!==c.direction&&'XY'.indexOf(x.direction)>=0&&'XY'.indexOf(c.direction)>=0;})[0]||{}).point_label||'');
   $('main').innerHTML='<div class="row"><div class="fld"><label>Channel:</label>'+sel('cSel',S.channels.map(function(x,i){return [i,disp(x.point_label)];}),selCh)+'</div>'+
     '<button class="btn ghost" id="cPrev" aria-label="Previous channel">‹</button><button class="btn ghost" id="cNext" aria-label="Next channel">›</button>'+
     '<span class="hint">Bearing '+c.plane+(c.location?' · '+esc(c.location):'')+'</span></div>'+
@@ -423,14 +427,17 @@ function stepChannel(){
      fld('BNC:',inp('cBnc',c.bnc_port,'number','min="1" max="64"'+(c.derived_from?' disabled':'')))+
      fld('Bearing:',inp('cBrg',c.plane,'number','min="0" max="24"'))+'<label class="fld"><input id="cAct" type="checkbox" '+(c.active?'checked':'')+'> Active (collects data)</label></div></div>'+
    '<div class="grp"><div class="sub">Transducer</div><div class="row">'+fld('Type:',sel('cType',TYPES.map(function(k){return [k,KNAME[k]];}),c.sensor_type))+
-     fld('Sensitivity mV/EU:',inp('cSens',c.sensitivity_mv_per_eu,'number','step="10"'))+fld('Unit:',sel('cUnit',units,c.unit_native))+fld('Coupling:',sel('cCoup',['DC','AC','IEPE'],c.coupling))+'</div>'+
-     '<div class="row">'+fld('Full-scale (EU):',inp('cFull',c.full_scale,'number'))+fld('Gap/Bias (V):',inp('cGap',c.gap_bias_v,'number','step="0.1"'))+'</div></div>'+
+     (isK?'':fld('Sensitivity mV/EU:',inp('cSens',c.sensitivity_mv_per_eu,'number','step="10"'))+fld('Unit:',sel('cUnit',units,c.unit_native)))+fld('Coupling:',sel('cCoup',['DC','AC','IEPE'],c.coupling))+'</div>'+
+     '<div class="row">'+(isK?'':fld('Full-scale (EU):',inp('cFull',c.full_scale,'number')))+fld('Gap/Bias (V):',inp('cGap',c.gap_bias_v,'number','step="0.1"'))+'</div>'+
+     (isK?'<div class="hint">Keyphasor = one pulse per turn from a notch or key on the shaft. It has no sensitivity: the node detects each pulse automatically (half of the pulse height) and uses it for the speed (rpm) and as the 0° phase reference for 1X of every probe. Only the BNC, the angle and the gap matter.</div>':'')+'</div>'+
    '<div class="grp"><div class="sub">Orientation (TDC top · R clockwise · L counter-clockwise)</div><div class="dialwrap"><div class="grp">'+
      fld('Angle°:',inp('cAng',c.angle_deg,'number','min="0" max="360" step="5"'))+fld('Side:',sel('cSide',['—','R','L'],c.side||'—'))+'</div><div id="cDial">'+dial(c.angle_deg,c.side,c.sensor_type)+'</div></div></div>'+
-   '<div class="grp"><div class="sub">Associations (phase reference + orbit pair)</div><div class="row">'+
-     fld('Associated keyphasor:',sel('cKph',[['','—']].concat(kphs),c.keyphasor_ref||''))+fld('X/Y pair (orbit):',sel('cPair',[['','—']].concat(pairs),c.pair_ref||''))+'</div></div>'+
-   '<div class="grp"><div class="sub">Alarms (API 670 / ISO 20816)</div><div class="row">'+fld('Alert:',inp('cAl',c.alarm,'number','step="0.1"'))+fld('Danger:',inp('cDa',c.danger,'number','step="0.1"'))+
-     '<span class="hint" id="cUnitH">'+esc(c.unit_native)+'</span></div></div>'+
+   (isK?'':'<div class="grp"><div class="sub">Associations (phase reference + orbit pair)</div><div class="row">'+
+     fld('Phase reference (keyphasor):',sel('cKph',[['','—']].concat(kphs),dKph))+
+     (c.sensor_type==='proximity'?fld('X/Y pair (orbit):',sel('cPair',[['','—']].concat(pairs),dPair)):'')+'</div>'+
+     '<div class="hint">1X phase of this probe is measured from the keyphasor pulse'+(c.sensor_type==='proximity'?'; the X/Y pair of the same bearing draws the orbit':'')+'. Filled automatically when there is one keyphasor.</div></div>')+
+   (isK?'':'<div class="grp"><div class="sub">Alarms (API 670 / ISO 20816)</div><div class="row">'+fld('Alert:',inp('cAl',c.alarm,'number','step="0.1"'))+fld('Danger:',inp('cDa',c.danger,'number','step="0.1"'))+
+     '<span class="hint" id="cUnitH">'+esc(c.unit_native)+'</span></div></div>')+
    '<div class="grp"><div class="sub">Live &amp; signal source</div><div class="row">'+
      fld('Live variable:',inp('cVar',c.variable,'text','placeholder="'+esc(disp(c.point_label))+'"'),true)+fld('Location:',inp('cLoc',c.location,'text'),true)+'</div>'+
      (c.derived_from?'<div class="mb">Derived: velocity RMS integrated from '+esc(disp(c.derived_from))+' (ISO 20816 band). Rack/Modbus publishes it as its own register; the NI node computes it from the same accelerometer.</div>':'')+
@@ -443,16 +450,19 @@ function stepChannel(){
   on('cNext','click',function(){selCh=(selCh+1)%S.channels.length;stepChannel();});
   function redial(){$('cDial').innerHTML=dial(num($('cAng').value),$('cSide').value==='—'?'':$('cSide').value,$('cType').value);}
   on('cAng','input',redial);on('cSide','change',redial);
-  on('cType','change',function(){var t=$('cType').value,d=D.types[t]||{};$('cUnit').innerHTML=(D.units[t]||[]).map(function(u){return '<option>'+esc(u)+'</option>';}).join('');
+  on('cType','change',function(){var t=$('cType').value,d=D.types[t]||{};
+    if((t==='keyphasor')!==isK){c.sensor_type=t;c.sensitivity_mv_per_eu=d.sens||0;c.coupling=d.coupling||'AC';if(d.unit)c.unit_native=d.unit;stepChannel();return;}
+    $('cUnit').innerHTML=(D.units[t]||[]).map(function(u){return '<option>'+esc(u)+'</option>';}).join('');
     $('cSens').value=d.sens||0;$('cCoup').value=d.coupling||'AC';redial();});
   on('cSrc','change',function(){ var d=$('cSrc').value; $('cBnc').disabled=!!d;
     if(d){ $('cType').value='velometer'; $('cType').dispatchEvent(new Event('change')); } });
   on('cApply','click',function(){
     c.derived_from=$('cSrc').value; c.measure=c.derived_from?'velocity':'';
     c.point_label=canon($('cPt').value)||c.point_label;c.bnc_port=c.derived_from?0:num($('cBnc').value);c.plane=num($('cBrg').value);c.active=$('cAct').checked;
-    c.sensor_type=$('cType').value;c.sensitivity_mv_per_eu=num($('cSens').value);c.unit_native=$('cUnit').value;c.coupling=$('cCoup').value;
-    c.full_scale=num($('cFull').value);c.gap_bias_v=num($('cGap').value);c.angle_deg=num($('cAng').value);c.side=$('cSide').value==='—'?'':$('cSide').value;
-    c.keyphasor_ref=$('cKph').value;c.pair_ref=$('cPair').value;c.alarm=num($('cAl').value);c.danger=num($('cDa').value);
+    c.sensor_type=$('cType').value;if($('cSens'))c.sensitivity_mv_per_eu=num($('cSens').value);if($('cUnit'))c.unit_native=$('cUnit').value;c.coupling=$('cCoup').value;
+    if($('cFull'))c.full_scale=num($('cFull').value);c.gap_bias_v=num($('cGap').value);c.angle_deg=num($('cAng').value);c.side=$('cSide').value==='—'?'':$('cSide').value;
+    c.keyphasor_ref=$('cKph')?$('cKph').value:'';c.pair_ref=$('cPair')?$('cPair').value:'';
+    if($('cAl')){c.alarm=num($('cAl').value);c.danger=num($('cDa').value);}
     c.variable=$('cVar').value.trim();c.location=$('cLoc').value.trim();
     $('cOk').textContent='✓ Applied to '+disp(c.point_label);changed();
   });
