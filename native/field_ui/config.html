@@ -233,7 +233,10 @@ function M(){return S.machine;}
 function gw(){S.modbus_gateway=S.modbus_gateway||{};S.modbus_gateway.modbus=S.modbus_gateway.modbus||{};return S.modbus_gateway;}
 function nBearings(){var n=0;((S.layout||{}).machines||[]).forEach(function(m){n+=(m.bearings||0);});return n||M().n_bearings||0;}
 function bandOf(t){var b=(S.acquisition_by_type||{})[t]||{};return b;}
-function autoFs(){var f=(M().rpm_nominal||0)/60*12;var std=[2560,5120,12800,25600];for(var i=0;i<std.length;i++){if(std[i]/2.56>=f)return std[i];}return 25600;}
+// Muestreo recomendado: el fs estándar más chico cuyo Fmax (fs/2.56) cubre ~30X del
+// giro (armónicos altos, roces). Tope 25 600 (NI-9229 = 50 000 S/s por canal).
+function autoFs(){var f=(M().rpm_nominal||0)/60*30;var std=[2560,5120,12800,25600];for(var i=0;i<std.length;i++){if(std[i]/2.56>=f)return std[i];}return 25600;}
+function recAvg(){return S.op_mode==='estable'?4:1;}
 function pubV(){var p=V.filter(function(v){return v.st==='published';})[0];return p?p.v:null;}
 function hasDraftField(){return V.some(function(v){return v.st==='draft'&&v.org==='field';});}
 
@@ -469,6 +472,19 @@ function stepChannel(){
 }
 
 // ---------------- 5 · Acquisition ----------------
+function recBox(){
+  var rpm=M().rpm_nominal||0, f1=rpm/60, rf=autoFs(), fmax=rf/2.56, a=S.acquisition, fs=S.sampling_hz||rf;
+  var mode=(MODES.filter(function(x){return x[0]===S.op_mode;})[0]||['',S.op_mode||'—'])[1];
+  var ok=(+fs===rf)&&(+a.samples_per_rev===128)&&(+a.averages===recAvg());
+  function li(t,v,why){return '<div style="display:flex;gap:10px;align-items:baseline"><b style="min-width:110px">'+t+'</b><span style="min-width:90px;font-family:var(--f-mono,monospace)">'+v+'</span><span class="hint" style="font-style:normal">'+why+'</span></div>';}
+  return '<div class="callout" style="display:flex;flex-direction:column;gap:6px">'+
+    '<div style="display:flex;align-items:center;gap:12px"><b>Recommended for '+rpm+' rpm · '+esc(mode)+'</b><span class="sp" style="flex:1"></span>'+
+    (ok?'<span style="color:var(--ok);font-weight:700">● In use</span>':'<button class="btn" id="aRec">Use recommended</button>')+'</div>'+
+    li('Sampling',rf+' Hz','Fmax '+Math.round(fmax)+' Hz ≈ '+(f1?Math.floor(fmax/f1):'—')+'X of running speed — harmonics and rubs. NI-9229 limit 50 000 S/s per channel.')+
+    li('Samples/rev','128','Bently standard for the synchronous waveform: clean orbits and harmonics up to ~50X.')+
+    li('Averages',String(recAvg()),S.op_mode==='estable'?'Steady: 4 averages for a clean spectrum.':'Startup / coastdown: 1 — each spectrum is a different speed, averaging would smear it.')+
+    '</div>';
+}
 function stepAcq(){
   var a=S.acquisition, fs=S.sampling_hz||autoFs(), ords=a.orders||[];
   function hasO(o){return ords.some(function(x){return Math.abs(x-o)<1e-6;});}
@@ -484,11 +500,12 @@ function stepAcq(){
     fld('Averages:',inp('aAvg',a.averages,'number','min="1" max="64"'))+fld('Window:',sel('aWin',['hanning','flattop','uniform'],a.window))+'</div>'+
     '<div class="row"><span class="fld"><label>Orders (×rpm):</label></span>'+[[0.5,'½X'],[1,'1X'],[2,'2X'],[3,'3X']].map(function(o,i){
       return '<label class="fld"><input type="checkbox" id="o'+i+'" data-o="'+o[0]+'" '+(hasO(o[0])?'checked':'')+'> '+o[1]+'</label>';}).join('')+'</div>'+
-    '<div class="hint">Sampling follows RPM (Fmax = fs / 2.56 covers ~12X); you can override it. NI-9229 limit 50 000 S/s.</div>'+
+    recBox()+
     '<div class="sub">Acquisition band per sensor type (ISO 20816 / API 670)</div>'+bandRows+
     '<div class="sub">Measurement band — Direct/overall (API 670 / ISO 20816)</div>'+mbRows+
     '<div class="hint">Proximity 1–1000 Hz (API 670 / ISO 7919) · velocity/accelerometer 10–1000 Hz (ISO 20816). Only affects Direct.'+
     (S.source==='modbus'?' With the Modbus source the rack computes Direct; these bands apply when the NI node takes over — match them to the rack before the cut-over.':'')+'</div>';
+  on('aRec','click',function(){S.sampling_hz=autoFs();S.acquisition.samples_per_rev=128;S.acquisition.averages=recAvg();changed();stepAcq();});
   bindv('aFs',function(v){S.sampling_hz=v;},true);bindv('aFq',function(v){a.freq_unit=v;});bindv('aWf',function(v){a.waveform_mode=v;});
   bindv('aSpr',function(v){a.samples_per_rev=v;},true);bindv('aAvg',function(v){a.averages=v;},true);bindv('aWin',function(v){a.window=v;});
   [0,1,2,3].forEach(function(i){on('o'+i,'change',function(){a.orders=[0,1,2,3].filter(function(j){return $('o'+j).checked;}).map(function(j){return num($('o'+j).dataset.o);});changed();});});

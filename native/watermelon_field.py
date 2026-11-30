@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.23"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.24"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1260,7 +1260,7 @@ def main() -> int:
         ra.addWidget(QtWidgets.QLabel("Sampling (Hz):"))
         sp_fs = QtWidgets.QSpinBox(); sp_fs.setRange(256, 102400); sp_fs.setSingleStep(1280)
         sp_fs.setToolTip("Muestreo del DAQ (S/s por canal). Se auto-ajusta a las RPM (Fmax = fs/2.56,\n"
-                         "cubre ~1X..12X). Puedes sobre-escribirlo. Tope NI-9229 = 50000 S/s.")
+                         "cubre ~1X..30X). Puedes sobre-escribirlo. Tope NI-9229 = 50000 S/s.")
         ra.addWidget(sp_fs)
 
         # Auto-fs por RPM (regla Bently Fmax = fs/2.56): elige el fs estándar más chico
@@ -1273,7 +1273,7 @@ def main() -> int:
             if rpm <= 0:
                 return
             f1x = rpm / 60.0
-            fmax_need = 12.0 * f1x                      # cubrir hasta ~12× (órbita/espectro)
+            fmax_need = 30.0 * f1x                      # cubrir hasta ~30× (armónicos, roces)
             STD = [2560, 5120, 12800, 25600]           # fs estándar (dentro del tope 9229)
             chosen = next((s for s in STD if s / 2.56 >= fmax_need), STD[-1])
             if int(sp_fs.value()) != chosen:
