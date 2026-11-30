@@ -84,12 +84,18 @@ def is_built(setup: AcqSetup) -> bool:
 
 def init_message(setup: AcqSetup, *, host: str, library: List[Dict[str, Any]],
                  versions: List[Dict[str, Any]], current_id: str = "",
-                 unlocked: Optional[int] = None, step: Optional[int] = None) -> Dict[str, Any]:
+                 unlocked: Optional[int] = None, step: Optional[int] = None,
+                 clients: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
     built = is_built(setup)
+    if clients and not setup.machine.client_id and setup.machine.client:
+        # máquinas de antes del selector: el texto del cliente → su id
+        from core.remote_monitoring.client_link import resolve
+        setup.machine.client_id = resolve(clients, "", setup.machine.client)
     if unlocked is None:
         unlocked = len(STEPS) - 1 if built else 0
     return {"wm": "init", "host": host, "setup": normalize(setup), "library": library,
             "versions": versions_view(versions), "current": current_id,
+            "clients": list(clients or []),
             "defaults": defaults_payload(), "unlocked": unlocked, "built": built,
             "step": (0 if not built else 1) if step is None else step}
 

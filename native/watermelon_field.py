@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.19"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.20"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2795,9 +2795,14 @@ def main() -> int:
             _cfg["setup"] = _cb.normalize(setup)
             _cfg["sid"] = sid
             _cfg["base"] = base
+            try:
+                from core.remote_monitoring.client_link import fetch_choices as _fc
+                _clients = _fc()
+            except Exception:  # noqa: BLE001
+                _clients = []
             msg = _cb.init_message(setup, host="field", library=_cfg_library(),
                                    versions=_cfg_versions(sid), current_id=(f"cloud:{sid}" if sid else ""),
-                                   unlocked=unlocked, step=step)
+                                   unlocked=unlocked, step=step, clients=_clients)
             if built is not None:
                 msg["built"] = built
             if toast:
