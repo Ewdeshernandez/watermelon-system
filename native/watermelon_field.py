@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.15"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.16"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2674,7 +2674,8 @@ def main() -> int:
         # pages/00_Machines.py). Las pestañas Qt quedan OCULTAS como modelo interno: la
         # adquisición sigue leyendo read_form()/widgets → nada cambia al medir. Python es
         # el host (core.remote_monitoring.config_bridge). Escape: WM_LEGACY_CONFIG=1.
-        _cfg = {"view": None, "setup": None, "sid": None, "imported": None, "tok": 0}
+        _cfg = {"view": None, "setup": None, "sid": None, "imported": None, "tok": 0,
+                "base": None, "notified": None, "busy": False}   # base = versión de la nube cargada
 
         def _cfg_current_setup():
             from core.remote_monitoring.config import setup_from_dict as _sfd
@@ -2771,10 +2772,11 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 return []
 
-        def _cfg_send_init(setup, *, sid=None, unlocked=None, step=0, built=None, toast=""):
+        def _cfg_send_init(setup, *, sid=None, base=None, unlocked=None, step=0, built=None, toast=""):
             from core.remote_monitoring import config_bridge as _cb
             _cfg["setup"] = _cb.normalize(setup)
             _cfg["sid"] = sid
+            _cfg["base"] = base
             msg = _cb.init_message(setup, host="field", library=_cfg_library(),
                                    versions=_cfg_versions(sid), current_id=(f"cloud:{sid}" if sid else ""),
                                    unlocked=unlocked, step=step)
@@ -2787,15 +2789,16 @@ def main() -> int:
         def _cfg_load(item_id):
             from core.remote_monitoring.config import setup_from_dict as _sfd, load_setup as _lsl
             kind, _, key = (item_id or "").partition(":")
-            setup, sid = None, None
+            setup, sid, base = None, None, None
             try:
                 if kind == "cloud":
                     from core.remote_monitoring.config import _rm_client, _RM_SETUPS_TABLE
                     _res = (_rm_client().table(_RM_SETUPS_TABLE).select("metadata")
                             .eq("id", key).single().execute())
                     _m = dict((_res.data or {}).get("metadata") or {})
-                    _m.pop("_version", None)
+                    _v = _m.pop("_version", None)
                     setup, sid = _sfd(_m), key
+                    base = int(_v) if _v else None
                 elif kind == "acq":
                     setup = _lsl(key)
                 elif kind == "lib":
@@ -2807,74 +2810,134 @@ def main() -> int:
             if setup is None:
                 _cfg["view"].send({"wm": "toast", "text": "Could not load that machine"})
                 return
-            _cfg_send_init(setup, sid=sid, unlocked=6, step=0, toast=f"Loaded {setup.machine.name}")
+            _cfg_send_init(setup, sid=sid, base=base, unlocked=6, step=0,
+                           toast=f"Loaded {setup.machine.name}" + (f" · v{base}" if base else ""))
             _cfg_sync_widgets()
             try:
                 _unlock_all_tabs()
             except Exception:  # noqa: BLE001
                 pass
 
-        def _cfg_save_cloud():
-            setup = _cfg_current_setup()
-            if setup is None or not setup.channels:
-                _cfg["view"].send({"wm": "toast", "text": "Add at least one sensor before saving"})
-                return
-            from core.remote_monitoring.config import _slug, save_setup as _save_local
-            sid = _cfg.get("sid") or _slug(setup.machine.name or "Machine")
+        def _cfg_author():
             try:
                 import getpass as _gp
-                _author = _gp.getuser()
+                return _gp.getuser()
             except Exception:  # noqa: BLE001
-                _author = "field"
+                return "field"
+
+        def _cfg_run_upload(setup, sid, base, on_done):
+            """Sube en un hilo (field_upload respeta la versión base) y llama
+            on_done(res) en el hilo de la UI."""
             res = {}
 
             def _work():
                 try:
                     from core.remote_monitoring import setup_versions as _sv
-                    from core.remote_monitoring.config import save_setup_cloud
-                    if _sv.versions_available():
-                        rows = _sv.list_versions(sid)
-                        pub = _sv.published_row(rows)
-                        d = _sv.save_draft(setup, origin="field", author=_author, setup_id=sid,
-                                           note="from field app")
-                        if not d.get("ok"):
-                            res.update(d)
-                        elif setup.mode == "online" and pub is not None:
-                            # En línea: lo del campo entra como BORRADOR → se acepta en la web.
-                            res.update({"ok": True, "text": f"Uploaded as draft v{d['version']} — "
-                                                            f"review and publish it on the web"})
-                        else:
-                            p = _sv.publish(sid, d["version"], by=_author)
-                            res.update({"ok": bool(p.get("ok")),
-                                        "text": f"Saved to Watermelon System as v{d['version']}"
-                                        if p.get("ok") else f"Draft v{d['version']} saved — {p.get('reason')}"})
-                    else:
-                        r = save_setup_cloud(setup)
-                        res.update({"ok": r.get("ok"), "reason": r.get("reason"),
-                                    "text": "Saved to Watermelon System"})
+                    res.update(_sv.field_upload(setup, sid, base, author=_cfg_author()))
                 except Exception as _e:  # noqa: BLE001
                     res.update({"ok": False, "reason": f"{type(_e).__name__}: {_e}"})
                 res["done"] = True
+            _cfg["busy"] = True
             threading.Thread(target=_work, daemon=True).start()
 
             def _check():
                 if not res.get("done"):
                     QtCore.QTimer.singleShot(400, _check)
                     return
+                _cfg["busy"] = False
+                on_done(res)
+            QtCore.QTimer.singleShot(300, _check)
+
+        def _cfg_save_cloud():
+            setup = _cfg_current_setup()
+            if setup is None or not setup.channels:
+                _cfg["view"].send({"wm": "toast", "text": "Add at least one sensor before saving"})
+                return
+            if _cfg.get("busy"):
+                _cfg["view"].send({"wm": "toast", "text": "Upload in progress…"})
+                return
+            from core.remote_monitoring.config import _slug, save_setup as _save_local
+            sid = _cfg.get("sid") or _slug(setup.machine.name or "Machine")
+            base = _cfg.get("base")
+
+            def _done(res):
+                from core.remote_monitoring import config_bridge as _cb
+                from core.remote_monitoring import setup_versions as _sv
                 if res.get("ok"):
                     _cfg["sid"] = sid
-                    from core.remote_monitoring import config_bridge as _cb
+                    if res.get("published"):
+                        _cfg["base"] = int(res["published"])
+                    _sv.clear_pending()
                     _cfg["view"].send({"wm": "versions", "versions": _cb.versions_view(_cfg_versions(sid)),
                                        "toast": res.get("text", "Saved")})
-                else:
-                    try:
-                        _save_local(setup)                     # offline-first: queda en este PC
-                    except Exception:  # noqa: BLE001
-                        pass
+                    return
+                try:
+                    _save_local(setup)                     # offline-first: queda en este PC
+                except Exception:  # noqa: BLE001
+                    pass
+                if res.get("offline") or res.get("reason") == "offline":
+                    _sv.queue_pending(setup, sid, base)    # se reintenta sola al volver la conexión
                     _cfg["view"].send({"wm": "toast", "text": "No cloud connection — saved on this PC. "
-                                       "Press again when online." if res.get("reason") == "offline"
-                                       else f"Could not save to the cloud: {res.get('reason')}"})
-            QtCore.QTimer.singleShot(300, _check)
+                                       "It uploads automatically when the connection returns."})
+                else:
+                    _cfg["view"].send({"wm": "toast",
+                                       "text": f"Could not save to the cloud: {res.get('reason')}"})
+            _cfg_run_upload(setup, sid, base, _done)
+
+        def _cfg_retry_pending():
+            """Cada 2 min: si quedó una subida pendiente (sin internet), reintenta."""
+            try:
+                from core.remote_monitoring import setup_versions as _sv
+                from core.remote_monitoring.config import setup_from_dict as _sfd
+                pend = _sv.read_pending()
+                if not pend or _cfg.get("busy") or _cfg.get("view") is None:
+                    return
+                setup = _sfd(pend.get("setup") or {})
+
+                def _done(res):
+                    if res.get("ok"):
+                        _sv.clear_pending()
+                        if _cfg.get("sid") in (None, pend.get("sid")):
+                            _cfg["sid"] = pend.get("sid")
+                            if res.get("published"):
+                                _cfg["base"] = int(res["published"])
+                        _cfg["view"].send({"wm": "toast", "text": "Pending upload sent — " + res.get("text", "")})
+                    elif not res.get("offline"):
+                        _sv.clear_pending()                # error real (no de red): no insistir en bucle
+                        _cfg["view"].send({"wm": "toast",
+                                           "text": f"Pending upload failed: {res.get('reason')}"})
+                _cfg_run_upload(setup, pend.get("sid"), pend.get("base"), _done)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _cfg_check_newer():
+            """Cada 5 min: si la web publicó una versión más nueva de la máquina
+            cargada, avisa con un botón para cargarla (no la cambia sola)."""
+            sid, base = _cfg.get("sid"), _cfg.get("base")
+            if not sid or not base or _cfg.get("view") is None:
+                return
+            out = {}
+
+            def _work():
+                try:
+                    from core.remote_monitoring import setup_versions as _sv
+                    out["pub"] = _sv.published_version(_sv.list_versions(sid))
+                except Exception:  # noqa: BLE001
+                    out["pub"] = None
+                out["done"] = True
+            threading.Thread(target=_work, daemon=True).start()
+
+            def _check():
+                if not out.get("done"):
+                    QtCore.QTimer.singleShot(500, _check)
+                    return
+                pub = out.get("pub")
+                if pub and pub > int(base) and _cfg.get("sid") == sid and _cfg.get("notified") != (sid, pub):
+                    _cfg["notified"] = (sid, pub)
+                    _cfg["view"].send({"wm": "notice", "load": f"cloud:{sid}", "label": f"Load v{pub}",
+                                       "text": f"v{pub} of this machine was published on the web "
+                                               f"(you are on v{base})."})
+            QtCore.QTimer.singleShot(500, _check)
 
         def _cfg_on_message(m):
             from core.remote_monitoring import config_bridge as _cb
@@ -2958,6 +3021,16 @@ def main() -> int:
                     _start.machine.name = ""
                 # El flujo arranca bloqueado (igual que antes): hay que construir el tren.
                 _cfg_send_init(_start, unlocked=0, step=0, built=False)
+                # Subidas pendientes (sin internet) + aviso de versión nueva publicada en la web.
+                _cfg["timer"] = QtCore.QTimer(win)
+                _cfg["timer"].setInterval(120_000)
+                _cfg["timer"].timeout.connect(_cfg_retry_pending)
+                _cfg["timer"].start()
+                QtCore.QTimer.singleShot(15_000, _cfg_retry_pending)
+                _cfg["newer"] = QtCore.QTimer(win)
+                _cfg["newer"].setInterval(300_000)
+                _cfg["newer"].timeout.connect(_cfg_check_newer)
+                _cfg["newer"].start()
             except Exception as _ce:  # noqa: BLE001
                 print("config.html no disponible — configuración Qt clásica:", _ce)
                 _cfg["view"] = None
