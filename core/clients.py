@@ -210,6 +210,10 @@ def save_registry(data: Dict[str, Any]) -> None:
         encoding="utf-8",
     )
     tmp_path.replace(REGISTRY_PATH)
+    if os.environ.get("WM_REGISTRY_FILE_ONLY"):
+        # pruebas / modo archivo: NUNCA tocar el registry de producción
+        reload_registry()
+        return
     try:                                   # copia durable (sobrevive despliegues)
         from core.billing.store import set_setting
         if not set_setting(REMOTE_KEY, payload):

@@ -23,6 +23,12 @@ Convenciones:
 
 from __future__ import annotations
 
+import os
+
+# Ningún test puede leer ni escribir el registry de clientes de PRODUCCIÓN
+# (wm_billing_settings/clients_registry). Un test de save_registry lo pisó.
+os.environ["WM_REGISTRY_FILE_ONLY"] = "1"
+
 import sys
 from pathlib import Path
 from types import SimpleNamespace
