@@ -220,6 +220,7 @@ function inp(id,val,type,extra){return '<input id="'+id+'" type="'+(type||'text'
 function sel(id,opts,val){return '<select id="'+id+'">'+opts.map(function(o){var v=Array.isArray(o)?o[0]:o,t=Array.isArray(o)?o[1]:o;
   return '<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(t)+'</option>';}).join('')+'</select>';}
 function on(id,ev,fn){var e=$(id);if(e)e.addEventListener(ev,fn);}
+function instSlug(n){return String(n||'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');}
 function bindv(id,fn,isNum){on(id,'change',function(e){fn(isNum?num(e.target.value):e.target.value);changed();refreshTop();});}
 function M(){return S.machine;}
 function gw(){S.modbus_gateway=S.modbus_gateway||{};S.modbus_gateway.modbus=S.modbus_gateway.modbus||{};return S.modbus_gateway;}
@@ -269,7 +270,7 @@ function stepMachine(){
   '<div class="sub">Tipo de monitoreo</div>'+
   '<div class="row">'+fld('Esta máquina es para:',sel('mMon',[['spot','Puntual — por oportunidad (conectás, medís, te vas)'],['online','En línea — monitoreo continuo (equipo fijo, alarmas 24/7)']],S.mode),true)+'</div>'+
   '<div class="sub">Live link &amp; signal source</div>'+
-  '<div class="row">'+fld('Live link (instance_id):',inp('mInst',S.instance_id,'text','placeholder="key used by Live, trends and reports"'),true)+
+  '<div class="row">'+fld('Live link (instance_id):',inp('mInst',S.instance_id,'text','placeholder="filled from the machine name — links Live, trends and reports"'),true)+
    fld('Signal source:',sel('mSrc',[['ni','Watermelon NI node'],['modbus','Modbus — existing protection rack']],S.source))+'</div>';
   if(S.source==='modbus'){
     h+='<div class="row">'+fld('Gateway:',inp('gIp',mb.server_ip||'','text','style="width:140px"'))+fld('Port:',inp('gPort',mb.port||502,'number'))+
@@ -278,6 +279,9 @@ function stepMachine(){
      '<div class="hint">The site collector downloads this map from the published version. When the NI node replaces the rack, switch the source to NI node — sensor names and Live variables stay, so trends continue.</div>';
   }
   $('main').innerHTML=h;
+  // Live link por defecto = nombre de la máquina en minúsculas ("Rotor Kit SIGA" → rotor_kit_siga).
+  // Sigue al nombre mientras nadie lo edite a mano; un id ya publicado no se toca.
+  on('mName','input',function(e){var auto=!S.instance_id||S.instance_id===instSlug(m.name);m.name=e.target.value;if(auto){S.instance_id=instSlug(m.name);var f=$('mInst');if(f)f.value=S.instance_id;}});
   bindv('mName',function(v){m.name=v;});bindv('mType',function(v){m.machine_type=v;});bindv('mTag',function(v){m.tag=v;});
   bindv('mClient',function(v){m.client=v;});bindv('mLoc',function(v){m.location=v;});
   bindv('mOp',function(v){S.op_mode=v;S.acquisition.averages=(v==='estable'?4:1);});
