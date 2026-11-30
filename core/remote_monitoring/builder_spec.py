@@ -104,6 +104,21 @@ def spec_to_channels(spec: Dict[str, Any]) -> List[ChannelRow]:
     out = [ch for _, ch in sorted(rows, key=lambda t: t[0])]
     for n, ch in enumerate(out, start=1):
         ch.bnc_port = n
+    # Asociaciones API 670 por defecto: el keyphasor (si hay uno solo) es la
+    # referencia de fase de todas las sondas; el par de órbita es la X/Y del mismo
+    # cojinete. El keyphasor no lleva asociaciones.
+    kphs = [c.point_label for c in out if c.sensor_type == "keyphasor"]
+    for ch in out:
+        if ch.sensor_type == "keyphasor":
+            continue
+        if len(kphs) == 1:
+            ch.keyphasor_ref = kphs[0]
+        if ch.sensor_type == "proximity" and ch.direction in ("X", "Y"):
+            other = "Y" if ch.direction == "X" else "X"
+            mate = next((c for c in out if c.sensor_type == "proximity" and c.plane == ch.plane
+                         and c.direction == other), None)
+            if mate is not None:
+                ch.pair_ref = mate.point_label
     return out
 
 

@@ -95,3 +95,11 @@ def test_rebuild_drops_leftovers_not_feeding_live():
     assert rep["not_in_train"] == ["9X_D"]                 # alimenta Live → se queda
     labels = {c.point_label: c.bnc_port for c in new.channels}
     assert labels == {"KPH": 21, "9X_D": 8, "1Y_D": 1, "1X_D": 2}
+
+
+def test_default_phase_reference_and_orbit_pair():
+    chs = {c.point_label: c for c in spec_to_channels(SPEC)}
+    assert chs["KPH"].keyphasor_ref == "" and chs["KPH"].pair_ref == ""
+    assert chs["1X_D"].keyphasor_ref == "KPH" and chs["1X_D"].pair_ref == "1Y_D"
+    assert chs["1Y_D"].pair_ref == "1X_D" and chs["3Y_D"].pair_ref == "3X_D"
+    assert chs["1H_D"].keyphasor_ref == "KPH" and chs["1H_D"].pair_ref == ""
