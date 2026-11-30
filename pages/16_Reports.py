@@ -5577,7 +5577,7 @@ with fc2:
     _f_asset = st.text_input("Filter asset", placeholder="e.g. C-200C",
                               key="wm_arch_asset").strip()
 with fc3:
-    _f_owner = st.text_input("Filter author", placeholder="e.g. jsuarez",
+    _f_owner = st.text_input("Filter author", placeholder="e.g. aleiva",
                               key="wm_arch_owner").strip()
 with fc4:
     _f_year = st.selectbox(
