@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.28"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.29"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -5718,8 +5718,17 @@ def main() -> int:
                     QtWidgets.QMessageBox.warning(win, "Update", "Could not download the update.")
                     return
                 if path.lower().endswith("setup.exe"):
+                    # Detener adquisición y salir DE VERDAD: si el proceso queda vivo (hilos
+                    # del DAQ / subidas), Windows bloquea WatermelonField.exe y el instalador
+                    # falla con "Access is denied".
+                    for _st in (getattr(win, "_timer", None), getattr(win, "_agent", None)):
+                        try:
+                            _st.stop()
+                        except Exception:  # noqa: BLE001
+                            pass
                     updater.launch_installer(path)
-                    QtWidgets.QApplication.quit()      # el instalador reemplaza y relanza
+                    pending["exit_hard"] = True        # main() termina el proceso sí o sí
+                    QtWidgets.QApplication.quit()
                 else:
                     QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path))
             except Exception:  # noqa: BLE001
@@ -6142,6 +6151,8 @@ def main() -> int:
         cur["win"]._timer.stop(); cur["win"]._agent.stop()
     except Exception:
         pass
+    if pending.get("exit_hard"):              # actualización: liberar el .exe YA
+        os._exit(0)
     return 0
 
 
