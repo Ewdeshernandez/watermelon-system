@@ -54,3 +54,26 @@ def test_sync_spr_covers_proximity_band_at_low_speed():
         spr = sync_spr(rpm, 16666.7)
         assert spr / 2 * rpm >= 60000          # Nyquist ≥ 60 000 cpm (1 kHz)
         assert spr >= 128 and spr & (spr - 1) == 0
+
+
+def test_every_revolution_in_sweeps_and_gap_for_centerline(tmp_path, monkeypatch):
+    d = _make_run(tmp_path, monkeypatch)
+    r = FC.build(d)
+    n_rev = len(FC.timeline(d)["rpm"])
+    sw = {s.label: s for s in r.sweeps}["1YD 1X"]
+    assert len(sw.rpm) == n_rev                          # una muestra por vuelta (antes ~400)
+    assert len(r.gap_bearings) == 1
+    g = r.gap_bearings[0]
+    assert g.name == "1YD/1XD" and g.x.kind == "gap" and g.x.unit == "mil"
+    assert len(g.y.v) == n_rev and abs(float(np.median(g.y.v)) - 50.0) < 1.0   # −10 V / 200 mV/mil
+
+
+def test_nav_samples_step_by_rpm_then_time():
+    t = np.linspace(0, 20, 2001)
+    rpm = np.where(t < 10, 300 * t, 3000.0)               # arranque y luego estable
+    nav = FC.nav_samples(t, rpm, step_rpm=100, steady_s=2)
+    rp = [r_ for _t, r_ in nav]
+    assert 28 <= sum(1 for r_ in rp if r_ < 2990) <= 32   # ~cada 100 rpm en la rampa
+    steady = [t_ for t_, r_ in nav if r_ >= 2990]
+    assert 4 <= len(steady) <= 7                           # ~cada 2 s en estable
+    assert len(FC.nav_samples(t, rpm, step_rpm=0)) == t.size

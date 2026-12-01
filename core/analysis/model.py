@@ -99,6 +99,9 @@ class AnalysisRecord:
     bearings: List[Bearing] = field(default_factory=list)
     sweeps: List[Sweep] = field(default_factory=list)
     trends: List[Trend] = field(default_factory=list)
+    # Pares X/Y de GAP (kind="gap") para Shaft Centerline cuando el registro trae
+    # además onda dinámica (mediciones Watermelon: gap por vuelta + onda).
+    gap_bearings: List[Bearing] = field(default_factory=list)
 
     @property
     def rpm(self) -> Optional[float]:

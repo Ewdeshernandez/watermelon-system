@@ -184,6 +184,7 @@ _SRC_ONLINE, _SRC_WM, _SRC_CSV = "Monitoreo en línea", "Mediciones Watermelon",
 src = (st.segmented_control("Fuente de datos", [_SRC_ONLINE, _SRC_WM, _SRC_CSV],
                             default=_SRC_ONLINE, selection_mode="single", key="an_src2")
        or SS.get("an_src2") or _SRC_ONLINE)
+_DATA_SRC = src            # `src` se reutiliza más abajo en otras vistas → copia estable
 rec: AnalysisRecord | None = None
 hist_caps = None          # capturas del histórico (para Trends, solo en modo histórico)
 cur_iid = None            # instance_id activo (modo histórico) → setpoints configurados
@@ -290,22 +291,73 @@ elif src == _SRC_WM:
             + (f"<span style='{_chip}'>{_fsr:,.0f} muestras/s</span>" if _fsr else "")
             + (f"<span style='{_chip}'>{' · '.join(_chs)}</span>" if _chs else "")
             + "</div>", unsafe_allow_html=True)
-        _tmax = float(_t_t[-1])
-        _ti = st.slider("Instante a analizar — onda, espectro, órbita, tabular (Bode, Polar y "
-                        "Tendencias usan toda la corrida)", 0.0, round(_tmax, 1), round(_tmax, 1),
-                        0.5, key="an_fcap_t", format="%.1f s")
+        # ---- Navegador de muestras (System1: «vincular cursores a muestras») ----
+        # El paso SOLO decide qué muestras recorren los botones (onda, espectro,
+        # órbita, tabular). Bode / Polar / Shaft Centerline usan todas las vueltas.
+        from core.analysis.field_capture import nav_samples as _nav_samples
+        _STEPS = {"Cada 100 rpm · estable cada 2 s": (100.0, 2.0),
+                  "Cada 50 rpm · estable cada 1 s": (50.0, 1.0),
+                  "Cada vuelta": (0.0, 0.0)}
+        _nk = f"nav::{_fr.get('rec_id')}"
+        _n1, _n2, _n3, _n4, _n5, _n6, _n7 = st.columns([0.55, 0.55, 0.55, 0.55, 1.25, 3.2, 2.3],
+                                                       vertical_alignment="center")
+        with _n7:
+            _stp = st.selectbox("Paso", list(_STEPS), key="nav_step", label_visibility="collapsed")
+        _NAV = _nav_samples(_t_t, _rpm_t, *_STEPS[_stp])
+        if SS.get("_nav_sig") != (_nk, _stp):                 # medición/paso nuevo → última muestra
+            SS["_nav_sig"] = (_nk, _stp)
+            SS["nav_i"] = len(_NAV) - 1
+            SS["nav_play"] = False
+        _go = SS.pop("nav_goto_rpm", None)                     # clic en el Bode → muestra más cercana
+        if _go is not None and _NAV:
+            SS["nav_i"] = int(np.argmin([abs(r_ - _go) for _t0, r_ in _NAV]))
+            SS["nav_play"] = False
+        _ni = int(min(max(SS.get("nav_i", len(_NAV) - 1), 0), len(_NAV) - 1))
+
+        def _nav_set(k):
+            SS["nav_i"] = int(min(max(k, 0), len(_NAV) - 1))
+            SS["nav_play"] = False
+        _n1.button("⏮", key="nav_first", help="Primera muestra", on_click=_nav_set, args=(0,),
+                   use_container_width=True)
+        _n2.button("◀", key="nav_prev", help="Muestra anterior", on_click=_nav_set, args=(_ni - 1,),
+                   use_container_width=True)
+        _n3.button("▶", key="nav_next", help="Muestra siguiente", on_click=_nav_set, args=(_ni + 1,),
+                   use_container_width=True)
+        _n4.button("⏭", key="nav_last", help="Última muestra", on_click=_nav_set,
+                   args=(len(_NAV) - 1,), use_container_width=True)
+
+        def _nav_toggle():
+            _on = not SS.get("nav_play", False)
+            if _on and SS.get("nav_i", 0) >= len(_NAV) - 1:
+                SS["nav_i"] = 0
+            SS["nav_play"] = _on
+        _n5.button("❚❚ Pausa" if SS.get("nav_play") else "▶ Reproducir", key="nav_play_btn",
+                   type="primary", on_click=_nav_toggle, use_container_width=True)
+        _ti, _rpm_i = _NAV[_ni]
+        SS["_nav_cur_rpm"] = float(_rpm_i)
+        _evt_i = "Arranque" if (_evt == "Arranque" and _rpm_i < 0.97 * _rmax) else (
+            "Parada" if (_evt == "Parada" and _rpm_i < 0.97 * _rmax) else "Estado estable")
+        _n6.markdown(
+            f"<div style='font:600 15px IBM Plex Mono,monospace;color:#0b1f3a'>Muestra {_ni + 1} de "
+            f"{len(_NAV)} · {_rpm_i:,.0f} rpm · {_ti:.1f} s</div>"
+            f"<div style='font-size:12.5px;color:#5a6b82'>{_evt_i} · Bode, Polar y Shaft "
+            f"Centerline usan todas las vueltas ({_rpm_t.size:,})</div>", unsafe_allow_html=True)
         _k = int(np.argmin(np.abs(_t_t - _ti)))
-        # Mini tendencia de velocidad (System1): perfil de la corrida + instante elegido
+        # Mini tendencia de velocidad: perfil + una rayita por muestra + la actual
         _st = max(1, _rpm_t.size // 1500)
         _mf = go.Figure()
         _mf.add_trace(go.Scatter(x=_t_t[::_st], y=_rpm_t[::_st], mode="lines",
                                  line=dict(color="#12305e", width=1.8), fill="tozeroy",
                                  fillcolor="rgba(18,48,94,.10)",
                                  hovertemplate="%{x:.1f} s · %{y:,.0f} rpm<extra></extra>"))
-        _mf.add_vline(x=float(_t_t[_k]), line=dict(color="#e8890c", width=2))
-        _mf.add_trace(go.Scatter(x=[float(_t_t[_k])], y=[float(_rpm_t[_k])], mode="markers+text",
+        if len(_NAV) <= 400:
+            _mf.add_trace(go.Scatter(x=[n_[0] for n_ in _NAV], y=[0] * len(_NAV), mode="markers",
+                                     marker=dict(symbol="line-ns-open", size=8, color="#8090a6"),
+                                     hoverinfo="skip"))
+        _mf.add_vline(x=float(_ti), line=dict(color="#e8890c", width=2))
+        _mf.add_trace(go.Scatter(x=[float(_ti)], y=[float(_rpm_i)], mode="markers+text",
                                  marker=dict(size=10, color="#e8890c", line=dict(color="white", width=2)),
-                                 text=[f"  {_rpm_t[_k]:,.0f} rpm"], textposition="middle right",
+                                 text=[f"  {_rpm_i:,.0f} rpm"], textposition="middle right",
                                  textfont=dict(family="IBM Plex Mono", size=12, color="#b45309"),
                                  hoverinfo="skip"))
         _mf.update_layout(template="plotly_white", height=170, showlegend=False,
@@ -2924,7 +2976,8 @@ elif view == "Deflexión del eje":
                    "Cojinetes ordenados por número (posición axial).")
 
 elif view == "Shaft Centerline":
-    _brgs = [bb for bb in rec.bearings if bb.has_xy]
+    # Mediciones Watermelon traen pares de GAP por vuelta aparte de la onda.
+    _brgs = [bb for bb in (getattr(rec, "gap_bearings", None) or rec.bearings) if bb.has_xy]
     if not _brgs:
         st.warning("Shaft Centerline: necesita el **par X/Y** (gap DC de los proximitores). "
                    "Sube el export **Gap** (par 1XD/1YD) o usa el histórico.")
@@ -2954,6 +3007,10 @@ elif view == "Shaft Centerline":
             _pop = st.popover("⚙ Ajustes", use_container_width=True)
 
         _is_gap = getattr(b.x, "kind", "wave") == "gap"
+        # Unidad de la sonda (mil en Mediciones Watermelon, µm en System1) — se muestra tal cual.
+        _gu = ((b.x.unit or "µm").split()[0] if _is_gap else "µm") or "µm"
+        _gf = 25.4 if _gu == "mil" else 1.0          # → µm (solo para mínimos/redondeos)
+        _dp = 2 if _gu == "mil" else 0               # decimales al mostrar
         _rawx = np.asarray(b.x.v, float)
         _rawy = np.asarray(b.y.v, float)
         _spraw = np.asarray(getattr(b.x, "speed", np.array([])), float)
@@ -2966,8 +3023,10 @@ elif view == "Shaft Centerline":
         # direcciones (outward) de montaje: X lado R (+sin), Y lado L (−sin)
         _probes_sc = [(b.x.label, float(np.sin(_axr_sc)), float(np.cos(_axr_sc)), _angx_sc, "R"),
                       (b.y.label, float(-np.sin(_ayr_sc)), float(np.cos(_ayr_sc)), _angy_sc, "L")]
-        _oem_clr = _SGT300_CLEARANCE_UM.get(_bn)
-        _est_clr = None if _oem_clr is not None else _SGT300_CLEARANCE_EST_UM.get(_bn)
+        # Claros OEM del SGT-300 SOLO para los SGT-300 (por nº de cojinete).
+        _is_sgt = "sgt300" in re.sub(r"[^a-z0-9]", "", str(cur_iid or cur_asset or "").lower())
+        _oem_clr = _SGT300_CLEARANCE_UM.get(_bn) if _is_sgt else None
+        _est_clr = (None if _oem_clr is not None else _SGT300_CLEARANCE_EST_UM.get(_bn)) if _is_sgt else None
         _ntot = int(_rawx.size)
 
         def _fmt_ts(ts):  # "7/4/2026 10:09:04 PM" → "7/4/2026 10:09 PM"
@@ -3029,10 +3088,11 @@ elif view == "Shaft Centerline":
 
             # --- claro diametral ---
             _rise0 = float(np.nanmax(np.hypot(_rawx - _ox, _rawy - _oy))) if _rawx.size else 100.0
-            _auto_clr = float(round(max(_rise0 * 2.2, 100.0) / 10) * 10)
+            _auto_clr = float(round(max(_rise0 * _gf * 2.2, 100.0) / 10) * 10) / _gf
             _pre_clr = _oem_clr if _oem_clr is not None else _est_clr
-            clr = st.number_input("Claro diametral del cojinete (µm)",
-                                  value=_pre_clr if _pre_clr is not None else _auto_clr, step=10.0,
+            clr = st.number_input(f"Claro diametral del cojinete ({_gu})",
+                                  value=_pre_clr if _pre_clr is not None else _auto_clr,
+                                  step=(0.5 if _gu == "mil" else 10.0),
                                   help="Del montaje / API 670. Radio del claro = la mitad. "
                                        "OEM SGT-300: coj 1 (Inlet)=152, 2 (CT)=317, "
                                        "4 (gearbox L.S. Ø9\" crown)=305 µm. "
@@ -3040,11 +3100,11 @@ elif view == "Shaft Centerline":
             if _oem_clr is not None:
                 _src = ("plano gearbox, crown diametral" if _bn == "4"
                         else "dossier SGT-300")
-                st.caption(f"⬤ Claro OEM ({_src}) cojinete {_bn}: {_oem_clr:.0f} µm "
-                           f"diametral · radio {_oem_clr / 2:.0f} µm.")
+                st.caption(f"⬤ Claro OEM ({_src}) cojinete {_bn}: {_oem_clr:.0f} {_gu} "
+                           f"diametral · radio {_oem_clr / 2:.0f} {_gu}.")
             elif _est_clr is not None:
                 st.caption(f"⬤ Claro ESTIMADO (gen Ø8\" ≈ 2.0 mils/in, no plano) cojinete "
-                           f"{_bn}: {_est_clr:.0f} µm diametral · radio {_est_clr / 2:.0f} µm. "
+                           f"{_bn}: {_est_clr:.0f} {_gu} diametral · radio {_est_clr / 2:.0f} {_gu}. "
                            f"Ajustá con el plano del generador si lo tenés.")
 
         # cambios de gap referidos al giro lento
@@ -3108,7 +3168,7 @@ elif view == "Shaft Centerline":
             fig.add_trace(go.Scatter(x=_px, y=_py, mode="markers",
                           marker=dict(color=_sp, colorscale="Turbo", size=4,
                                       showscale=True, colorbar=dict(title="rpm", thickness=12)),
-                          hovertemplate="H %{x:.1f} · V %{y:.1f} µm · %{marker.color:.0f} rpm<extra></extra>",
+                          hovertemplate="H %{x:.2f} · V %{y:.2f} " + _gu + " · %{marker.color:.0f} rpm<extra></extra>",
                           showlegend=False))
         fig.add_trace(go.Scatter(x=_px, y=_py, mode="lines",
                       line=dict(color="#94a3b8", width=0.9), hoverinfo="skip", showlegend=False))
@@ -3158,7 +3218,7 @@ elif view == "Shaft Centerline":
                                    showarrow=False, yshift=-16,
                                    font=dict(size=11, family="IBM Plex Mono", color="#12305e"))
         if _is_gap:
-            _xl, _yl = "Horizontal H (µm)", "Vertical V (µm) · arriba +"
+            _xl, _yl = f"Horizontal H ({_gu})", f"Vertical V ({_gu}) · arriba +"
         else:
             _xl = f"{b.x.label} (µm)"
             _yl = f"{b.y.label} (µm)"
@@ -3197,7 +3257,7 @@ elif view == "Shaft Centerline":
                         _cap=_scl_cap):
                 from core.scl_history import save_scl_snapshot
                 bd = {"bearing_label": _bl, "x_gap_at_op": _gx, "y_gap_at_op": _gy,
-                      "gap_unit": "µm", "eccentricity_ratio": _ec,
+                      "gap_unit": _gu, "eccentricity_ratio": _ec,
                       "attitude_angle": _at, "clearance_radial": _cr}
                 _n = len(_px_)
                 if (_sp_ is not None and len(_sp_) == _n == len(_py_) and _n > 1):
@@ -3225,8 +3285,8 @@ elif view == "Shaft Centerline":
                 f"<span class='sc-pill'>ε <b>{eps:.2f}</b></span>"
                 f"<span class='sc-pill' style='border-color:{_attf}44'>actitud "
                 f"<b>{_att:.0f}°</b> {_side}</span>"
-                f"<span class='sc-pill'>ascenso <b>{_rise:.0f} µm</b></span>"
-                f"<span class='sc-pill'>claro <b>{clr:.0f} µm</b></span>"
+                f"<span class='sc-pill'>ascenso <b>{_rise:.{_dp}f} {_gu}</b></span>"
+                f"<span class='sc-pill'>claro <b>{clr:.{_dp}f} {_gu}</b></span>"
                 f"<span class='sc-pill'>op <b>{(b.x.rpm or 0):.0f} rpm</b></span></div>"
                 f"<div class='sc-hint'>Círculo = claro · anillo rojo ε 0.95 (contacto) · "
                 f"anillo azul ε 0.30 (riesgo whirl) · flecha = carga · "
@@ -3236,7 +3296,7 @@ elif view == "Shaft Centerline":
         else:
             _chips = (
                 f"<div class='sc-bar'><span class='sc-badge' style='background:{color}'>{status}</span>"
-                f"<span class='sc-pill'>X <b>{gx_op:.1f}</b> · Y <b>{gy_op:.1f} µm</b></span>"
+                f"<span class='sc-pill'>X <b>{gx_op:.{_dp + 1}f}</b> · Y <b>{gy_op:.{_dp + 1}f} {_gu}</b></span>"
                 f"<span class='sc-pill'>ε≈<b>{eps:.2f}</b></span></div>"
                 f"<div class='sc-hint'>Sin gap DC: no es un centerline físico. "
                 f"Sube el export <b>Gap</b>.</div>")
@@ -3412,7 +3472,37 @@ elif view == "Bode":
             _figb.update_layout(showlegend=True,
                                 legend=dict(orientation="h", y=1.07, x=0,
                                             font=dict(size=10)))
-        st.plotly_chart(_figb, use_container_width=True, config=_NOBAR)
+        if _DATA_SRC == _SRC_WM and SS.get("_nav_cur_rpm"):
+            # Cursor vinculado (System1): rpm de la muestra actual del navegador.
+            _figb.add_vline(x=float(SS["_nav_cur_rpm"]),
+                            line=dict(color=_AMBER, width=1.6, dash="dash"))
+            _figb.update_layout(clickmode="event+select", hovermode="closest")
+            # puntos invisibles sobre la curva: Streamlit solo captura clics en PUNTOS
+            _figb.add_trace(go.Scatter(x=_ra, y=_as, mode="markers", showlegend=False,
+                                       marker=dict(size=16, color="rgba(0,0,0,0)"),
+                                       hovertemplate="%{x:,.0f} rpm · clic = ver esta muestra<extra></extra>"),
+                            row=2, col=1)
+            _figb.add_trace(go.Scatter(x=_rp, y=_ps, mode="markers", showlegend=False,
+                                       marker=dict(size=16, color="rgba(0,0,0,0)"),
+                                       hovertemplate="%{x:,.0f} rpm · clic = ver esta muestra<extra></extra>"),
+                            row=1, col=1)
+            _evb = st.plotly_chart(_figb, use_container_width=True, config=_NOBAR,
+                                   on_select="rerun", selection_mode="points", key="bode_link")
+            try:
+                _pts = (_evb or {}).get("selection", {}).get("points", []) if isinstance(_evb, dict) \
+                    else list(getattr(getattr(_evb, "selection", None), "points", []) or [])
+            except Exception:  # noqa: BLE001
+                _pts = []
+            if _pts:
+                _xr = float(_pts[0].get("x"))
+                if SS.get("_bode_last_click") != _xr:          # clic nuevo → mover el navegador
+                    SS["_bode_last_click"] = _xr
+                    SS["nav_goto_rpm"] = _xr
+                    st.rerun()
+            st.caption("Clic en la curva = llevar el navegador de muestras a esa rpm "
+                       "(onda, espectro y órbita se actualizan).")
+        else:
+            st.plotly_chart(_figb, use_container_width=True, config=_NOBAR)
         _download_fig_button(fig, _vfile(f"Bode {sw.label}"), key="bode")
 
         # --- Split crítico (plano V vs H) + forma modal / precarga (Bently 5-10) ---
@@ -3770,3 +3860,13 @@ elif view == "Cascada":
                 "Separa resonancias (fijas en Hz) de órdenes (siguen la rpm) y revela las "
                 "velocidades críticas. Requiere captura transitoria continua — llega con la "
                 "adquisición directa **NI 9229/9234**.")
+
+
+# ---- Reproducir (navegador de muestras): avanza una muestra y vuelve a dibujar ----
+if _DATA_SRC == _SRC_WM and SS.get("nav_play"):
+    import time as _tplay
+    _tplay.sleep(0.5)
+    SS["nav_i"] = int(SS.get("nav_i", 0)) + 1
+    if SS["nav_i"] >= len(locals().get("_NAV") or []) - 1:
+        SS["nav_play"] = False
+    st.rerun()
