@@ -46,29 +46,48 @@ def _parse_ver(s: str):
     return tuple(nums)
 
 
-def check_for_update(current_version: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+def _get_json(url: str, timeout: float, tries: int = 2):
+    last = None
+    for _ in range(max(1, tries)):
+        try:
+            req = urllib.request.Request(url, headers=_UA)
+            with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
+                return r.getcode(), json.load(r)
+        except Exception as e:  # noqa: BLE001
+            last = e
+    raise last  # type: ignore[misc]
+
+
+def _newest_field_release(timeout: float):
+    """(código HTTP, release) del field-v* más nuevo. Liviano para redes de campo
+    lentas (Starlink, 4G): primero SOLO los nombres de los tags field-v* (pocos KB)
+    y después ese único release. Antes se bajaba la lista de 100 releases de todas
+    las apps (~860 KB) con 6 s de espera → 'The read operation timed out'."""
+    code, refs = _get_json(f"https://api.github.com/repos/{REPO}/git/matching-refs/tags/field-v",
+                           timeout)
+    tags = [str(r.get("ref", "")).rsplit("/", 1)[-1] for r in (refs or [])]
+    tags = [t for t in tags if t.startswith("field-v")]
+    for tag in sorted(tags, key=_parse_ver, reverse=True)[:3]:
+        try:
+            code, rel = _get_json(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", timeout)
+        except Exception:  # noqa: BLE001  (tag sin release publicado todavía)
+            continue
+        if not rel.get("draft") and any(str(a.get("name", "")).lower().endswith("setup.exe")
+                                        for a in rel.get("assets") or []):
+            return code, rel
+    return code, None
+
+
+def check_for_update(current_version: str, timeout: float = 20.0) -> Optional[Dict[str, Any]]:
     """Devuelve info del release más nuevo (`field-v*`) si supera a current_version,
     o None (sin red / sin actualización / error). No lanza excepciones."""
     try:
-        # per_page=100 (máximo de la API): los releases de las apps se intercalan,
-        # así que con 30 el field-v* más nuevo podía caer fuera de la primera página.
-        url = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
-        req = urllib.request.Request(url, headers=_UA)
-        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
-            rels = json.load(r)
+        _code, rel = _newest_field_release(timeout)
     except Exception:  # noqa: BLE001
         return None
-    best = None
-    for rel in rels or []:
-        tag = rel.get("tag_name", "") or ""
-        if not tag.startswith("field-v") or rel.get("draft"):
-            continue
-        v = _parse_ver(tag)
-        if best is None or v > best[0]:
-            best = (v, rel)
-    if not best:
+    if not rel:
         return None
-    v, rel = best
+    v = _parse_ver(rel.get("tag_name", ""))
     if v <= _parse_ver(current_version):
         return None
     setup_url = zip_url = None
@@ -84,20 +103,17 @@ def check_for_update(current_version: str, timeout: float = 6.0) -> Optional[Dic
             "setup_url": setup_url, "zip_url": zip_url, "html_url": rel.get("html_url", "")}
 
 
-def diagnose(current_version: str, timeout: float = 6.0):
+def diagnose(current_version: str, timeout: float = 20.0):
     """Chequeo MANUAL con diagnóstico legible (para el botón del campo). Devuelve
     (info_or_None, mensaje). Sirve para ver por qué no aparece la actualización
     (red bloqueada, proxy, al día, etc.)."""
-    url = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
     try:
-        req = urllib.request.Request(url, headers=_UA)
-        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
-            code = r.getcode()
-            rels = json.load(r)
+        code, rel = _newest_field_release(timeout)
     except Exception as e:  # noqa: BLE001
         return None, (f"Could not reach the update server.\n{type(e).__name__}: {e}\n\n"
-                      f"URL: {url}\nDoes this PC's network block the update server or require a proxy?")
-    tags = [x.get("tag_name") for x in (rels or []) if str(x.get("tag_name", "")).startswith("field-v")]
+                      f"Server: api.github.com ({REPO})\n"
+                      f"Check the internet connection and try again (Help → Check for updates). "
+                      f"Manual install: https://github.com/{REPO}/releases")
     info = check_for_update(current_version, timeout)
     if info:
         return info, (f"A newer version is available: v{info['version']} (you have v{current_version}).\n"
