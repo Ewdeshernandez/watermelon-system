@@ -46,3 +46,11 @@ def test_field_capture_becomes_rotordynamics_record(tmp_path, monkeypatch):
     assert {(t.label, t.variable) for t in r.trends} >= {("1YD Direct", "Direct"), ("1YD 1X", "1X")}
     mid = FC.build(d, t_s=10.0)
     assert abs(mid.channels[0].rpm - 2100) < 120
+
+
+def test_sync_spr_covers_proximity_band_at_low_speed():
+    from core.analysis.field_capture import sync_spr
+    for rpm in (200, 491, 1000, 3600, 8700):
+        spr = sync_spr(rpm, 16666.7)
+        assert spr / 2 * rpm >= 60000          # Nyquist ≥ 60 000 cpm (1 kHz)
+        assert spr >= 128 and spr & (spr - 1) == 0
