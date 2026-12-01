@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.33"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.34"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -456,6 +456,40 @@ def main() -> int:
     apply_scale(_auto_scale())
 
     pending = {"path": (args.machine_file or None)}
+
+    # Última máquina MEDIDA: la app arranca ya armada con ella (y su configuración
+    # cargada). Así «Load + Medir» de la misma máquina no rearma la ventana — antes
+    # arrancaba con una máquina genérica y el primer Medir siempre la rearmaba entera.
+    def _last_paths():
+        from core.remote_monitoring.sim_machine import wm_data_root
+        d = os.path.join(wm_data_root(), "Configuraciones")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "_ultima_medida.json"), os.path.join(d, "_ultima_medida_config.json")
+
+    def _remember_last(machine_path, carry):
+        import json as _js, shutil as _sh
+        try:
+            mp, cp = _last_paths()
+            if machine_path and os.path.isfile(machine_path) and \
+                    os.path.abspath(machine_path) != os.path.abspath(mp):
+                _sh.copyfile(machine_path, mp)
+            if carry and carry.get("setup"):
+                with open(cp, "w", encoding="utf-8") as _f:
+                    _js.dump(carry, _f)
+            return mp if os.path.isfile(mp) else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    if not pending["path"] and not getattr(args, "scenario", "") and not os.environ.get("WM_NO_LAST"):
+        try:
+            import json as _js0
+            _mp, _cp = _last_paths()
+            if os.path.isfile(_mp):
+                pending["path"] = _mp
+                if os.path.isfile(_cp):
+                    pending["cfg"] = _js0.load(open(_cp, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _reset_window(w):
         """Vacía una ventana ya construida para armar adentro la máquina nueva: detiene
@@ -2418,10 +2452,17 @@ def main() -> int:
             try:
                 _cur = getattr(args, "machine_file", "") or ""
                 def _canon(mm):
+                    # Solo lo que ARMA la adquisición/ventana: canales (nombre, tipo, BNC,
+                    # sensibilidad) y muestreo. Alarmas, gap, rpm, ficha → no rearman.
                     d = SimMachine.from_dict(mm.to_dict()).to_dict()
-                    d["sensors"] = sorted(d.get("sensors") or [], key=lambda x: (x.get("bnc", 0), x.get("name", "")))
-                    return d
+                    return (round(float(d.get("fs") or 0), 3), sorted(
+                        (int(x.get("bnc", 0)), str(x.get("name", "")), str(x.get("kind", "")),
+                         round(float(x.get("sensitivity", 0) or 0), 6)) for x in (d.get("sensors") or [])))
                 if _cur and os.path.isfile(_cur) and _canon(SimMachine.load(_cur)) == _canon(m):
+                    try:
+                        m.save(_cur)                 # guarda alarmas/ficha nuevas sin rearmar
+                    except Exception:  # noqa: BLE001
+                        pass
                     pending["same_machine"] = True
                     return
                 if os.environ.get("WM_DEV_SNAPSHOT"):
@@ -3299,7 +3340,9 @@ def main() -> int:
                 _cfg_sync_widgets()
                 _cfg["view"].send({"wm": "toast", "text": "Preparando la medición…"})
                 do_apply()
+                _carry = {"setup": _cfg.get("setup"), "sid": _cfg.get("sid"), "base": _cfg.get("base")}
                 if pending.pop("same_machine", False):
+                    _remember_last(getattr(args, "machine_file", ""), _carry)
                     for _ti in range(tabs.count()):            # ya armada → directo a Live
                         if tabs.tabText(_ti) == "Live":
                             tabs.setCurrentIndex(_ti); break
@@ -3308,9 +3351,9 @@ def main() -> int:
                 if pending.get("path"):
                     # La ventana se rearma con la máquina nueva: la configuración
                     # sigue cargada y se abre directo Live (antes volvía vacía).
-                    pending["cfg"] = {"setup": _cfg.get("setup"), "sid": _cfg.get("sid"),
-                                      "base": _cfg.get("base")}
+                    pending["cfg"] = _carry
                     pending["tab"] = "Live"
+                    pending["path"] = _remember_last(pending["path"], _carry) or pending["path"]
 
         if not os.environ.get("WM_LEGACY_CONFIG"):
             try:

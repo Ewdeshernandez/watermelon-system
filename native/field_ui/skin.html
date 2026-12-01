@@ -576,7 +576,7 @@ if(location.search.indexOf('embed')>=0||location.hash.indexOf('embed')>=0)
     </div>
 
     <aside class="side">
-      <div class="sh"><h2>Cojinetes</h2><span class="pill">DIRECT &micro;m pp</span></div>
+      <div class="sh"><h2>Cojinetes</h2><span class="pill" id="brgpill">DIRECT</span></div>
       <div class="brow"><div class="bz a">A</div><div><div class="bname">1 Turbina DE</div><div class="bsub">1XD/1YD &middot; 45&deg;R</div></div><div class="bval"><b class="va">11.8</b><small>gap &minus;9.4V</small></div></div>
       <div class="brow"><div class="bz a">A</div><div><div class="bname">2 Turbina NDE</div><div class="bsub">2XD/2YD &middot; 45&deg;R</div></div><div class="bval"><b class="va">13.1</b><small>gap &minus;9.1V</small></div></div>
       <div class="brow"><div class="bz b">B</div><div><div class="bname">Caja engrane</div><div class="bsub">3YA/4XD &middot; accel</div></div><div class="bval"><b class="vb">2.34</b><small>g RMS</small></div></div>
@@ -654,6 +654,8 @@ if(location.search.indexOf('embed')>=0||location.hash.indexOf('embed')>=0)
     if(side && data.bearings){
       Array.prototype.slice.call(side.querySelectorAll('.brow')).forEach(function(b){ b.remove(); });
       var anchor=side.querySelector('.chstat');
+      var _pu=(data.bearings[0]&&data.bearings[0].unit)||'';      // unidad de la sonda (mil pp / µm pp)
+      var _pl=document.getElementById('brgpill'); if(_pl) _pl.textContent='DIRECT'+(_pu?' '+_pu:'');
       data.bearings.forEach(function(b){
         var row=document.createElement('div'); row.className='brow';
         row.innerHTML='<div class="bz '+(b.zcls||'a')+'">'+esc(b.zone||'A')+'</div>'+
