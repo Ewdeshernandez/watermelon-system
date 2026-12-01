@@ -141,6 +141,22 @@ def timeline(rec_dir: str) -> Dict[str, np.ndarray]:
             "duration": X.shape[1] / fs}
 
 
+def sync_spr(rpm: float, fs: float, base: int = 128, fmax_hz: float = 1000.0) -> int:
+    """Muestras por vuelta del remuestreo sincrónico. Con 128 fijas, a baja velocidad
+    el espectro no llegaba a la banda de proximidad (491 rpm → Nyquist 31 000 cpm
+    con el eje a 60 000 = zona en blanco). Potencia de 2 ≥ base que cubra fmax_hz
+    (×1.28 de margen), sin pasar de las muestras crudas por vuelta del DAQ."""
+    if not rpm or rpm <= 0 or not fs:
+        return base
+    f1 = rpm / 60.0
+    need = 2.0 * fmax_hz * 1.28 / f1
+    raw = fs / f1
+    spr = base
+    while spr < need and spr * 2 <= max(base, raw):
+        spr *= 2
+    return int(spr)
+
+
 def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int = 128,
           sweep_points: int = 400) -> AnalysisRecord:
     """AnalysisRecord de una captura de campo.
@@ -169,6 +185,7 @@ def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int 
         a = max(0, min(j - n_revs // 2, len(revs) - n_revs))
         win = revs[a:a + n_revs]
         win_rpm = float(np.mean(rpm_rev[a:a + n_revs]))
+        spr = sync_spr(win_rpm, fs, spr)
     else:
         win, win_rpm = np.zeros((0, 2), int), None
 
