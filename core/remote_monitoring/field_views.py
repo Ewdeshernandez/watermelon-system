@@ -55,30 +55,88 @@ def band_filter(x: np.ndarray, fs: float, fmin: float, fmax: float) -> np.ndarra
     return _fft_mask(x, fs, lambda fr: (fr >= lo) & (fr <= hi))
 
 
+def _sync_order(x: np.ndarray, pulses: Sequence[int], order: float,
+                avg_revs: int = 8) -> Optional[np.ndarray]:
+    """1X/2X SINCRÓNICO al keyphasor (Bently): por cada vuelta (pulso a pulso) toma el
+    bin de DFT de esa vuelta a su PROPIA velocidad → amplitud y fase exactas aunque
+    la máquina esté arrancando/parando. Antes/después de los pulsos extiende la
+    primera/última vuelta. None si no hay ≥ 2 pulsos válidos."""
+    n = x.size
+    p = np.unique(np.asarray([int(v) for v in pulses if 0 <= int(v) < n], int))
+    if p.size < 2:
+        return None
+    lens = np.diff(p)
+    if np.any(lens < 4):
+        return None
+    idx = np.arange(p[0], p[-1])
+    r = np.searchsorted(p, idx, side="right") - 1          # vuelta de cada muestra
+    th = 2.0 * np.pi * order * (idx - p[r]) / lens[r]
+    xs = x[idx]
+    a = 2.0 * np.add.reduceat(xs * np.cos(th), lens.cumsum() - lens) / lens
+    b = 2.0 * np.add.reduceat(xs * np.sin(th), lens.cumsum() - lens) / lens
+    # Promedio VECTORIAL de `avg_revs` vueltas (centrado): una vuelta sola trae ruido
+    # no sincrónico (±25 % en el rotor kit); 8 vueltas siguen bien un arranque.
+    k = int(min(avg_revs, a.size))
+    if k > 1:
+        win = np.ones(k)
+        norm = np.convolve(np.ones(a.size), win, mode="same")
+        a = np.convolve(a, win, mode="same") / norm
+        b = np.convolve(b, win, mode="same") / norm
+    y = np.zeros_like(x)
+    y[idx] = a[r] * np.cos(th) + b[r] * np.sin(th)
+    if p[0] > 0:                                           # antes del 1er pulso
+        t0 = 2.0 * np.pi * order * (np.arange(p[0]) - p[0]) / lens[0]
+        y[:p[0]] = a[0] * np.cos(t0) + b[0] * np.sin(t0)
+    if p[-1] < n:                                          # después del último
+        t1 = 2.0 * np.pi * order * (np.arange(p[-1], n) - p[-1]) / lens[-1]
+        y[p[-1]:] = a[-1] * np.cos(t1) + b[-1] * np.sin(t1)
+    return y
+
+
 def order_filter(x: np.ndarray, fs: float, f1: Optional[float], order: float,
-                 rel_bw: float = 0.15) -> np.ndarray:
-    """Filtro de orden (1X, 2X…) = la senoidal a order·f1 que mejor ajusta la señal
-    (mínimos cuadrados). Es la onda/órbita '1X filtrada' de Bently: amplitud y fase
-    exactas, sin fuga de los bordes. Sin velocidad devuelve ceros. (rel_bw se
-    conserva por compatibilidad.)"""
+                 rel_bw: float = 0.15, pulses: Optional[Sequence[int]] = None) -> np.ndarray:
+    """Filtro de orden (1X, 2X…) = onda/órbita '1X filtrada' de Bently.
+
+    Con pulsos de keyphasor: sincrónico vuelta a vuelta (exacto en arranques y sin
+    depender de la precisión de las rpm). Sin pulsos: senoidal de mínimos cuadrados
+    a order·f1 con la frecuencia AFINADA ±1 % (un error de 0.3 % en rpm sobre varios
+    segundos desfasaba el ajuste y la amplitud caía a ~20 %). Sin velocidad → ceros.
+    (rel_bw se conserva por compatibilidad.)"""
     x = np.asarray(x, float)
-    if not f1 or x.size < 8:
+    if x.size < 8:
+        return np.zeros_like(x)
+    if pulses is not None:
+        y = _sync_order(x - x.mean(), pulses, order)
+        if y is not None:
+            return y
+    if not f1:
         return np.zeros_like(x)
     t = np.arange(x.size) / fs
-    w = 2.0 * np.pi * order * f1
-    A = np.column_stack([np.cos(w * t), np.sin(w * t), np.ones_like(t)])
-    coef, *_ = np.linalg.lstsq(A, x, rcond=None)
-    return A[:, :2] @ coef[:2]
+    xc = x - x.mean()
+
+    def _fit(f):
+        w = 2.0 * np.pi * f
+        A = np.column_stack([np.cos(w * t), np.sin(w * t), np.ones_like(t)])
+        coef, *_ = np.linalg.lstsq(A, xc, rcond=None)
+        return A[:, :2] @ coef[:2], float(np.hypot(coef[0], coef[1]))
+
+    f0 = order * f1
+    # malla gruesa ±1 % y luego fina alrededor del mejor (amplitud máxima = frecuencia real)
+    best = max(np.linspace(f0 * 0.99, f0 * 1.01, 41), key=lambda f: _fit(f)[1])
+    step = f0 * 0.02 / 40
+    best = max(np.linspace(best - step, best + step, 11), key=lambda f: _fit(f)[1])
+    return _fit(best)[0]
 
 
 def apply_filter(x: np.ndarray, fs: float, f1: Optional[float], mode: str,
-                 band: Tuple[float, float] = (0.0, 0.0)) -> np.ndarray:
+                 band: Tuple[float, float] = (0.0, 0.0),
+                 pulses: Optional[Sequence[int]] = None) -> np.ndarray:
     """mode: 'Direct' (banda de medición del canal) · '1X' · '2X' · 'Sin filtro'."""
     x = np.asarray(x, float) - float(np.mean(x)) if np.size(x) else np.asarray(x, float)
     if mode == "1X":
-        return order_filter(x, fs, f1, 1.0)
+        return order_filter(x, fs, f1, 1.0, pulses=pulses)
     if mode == "2X":
-        return order_filter(x, fs, f1, 2.0)
+        return order_filter(x, fs, f1, 2.0, pulses=pulses)
     if mode == "Direct":
         return band_filter(x, fs, band[0], band[1])
     return x

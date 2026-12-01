@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.31"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.32"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2357,6 +2357,22 @@ def main() -> int:
             al loop de main que rearme la ventana con la nueva máquina."""
             import tempfile, types
             m = read_form()
+            # MISMA máquina que ya está armada → no rearmar la ventana (antes cada Medir
+            # cerraba y abría la ventana aunque nada hubiera cambiado).
+            try:
+                _cur = getattr(args, "machine_file", "") or ""
+                def _canon(mm):
+                    d = SimMachine.from_dict(mm.to_dict()).to_dict()
+                    d["sensors"] = sorted(d.get("sensors") or [], key=lambda x: (x.get("bnc", 0), x.get("name", "")))
+                    return d
+                if _cur and os.path.isfile(_cur) and _canon(SimMachine.load(_cur)) == _canon(m):
+                    pending["same_machine"] = True
+                    return
+                if os.environ.get("WM_DEV_SNAPSHOT"):
+                    _a = SimMachine.load(_cur).to_dict(); _b = SimMachine.from_dict(m.to_dict()).to_dict()
+                    print("DEV_DIFF", {k: (_a.get(k), _b.get(k)) for k in _b if _a.get(k) != _b.get(k)})
+            except Exception:  # noqa: BLE001
+                pass
             path = os.path.join(tempfile.gettempdir(), "wm_apply_machine.json")
             m.save(path)
             try:                                    # validar que la config se puede construir
@@ -3227,6 +3243,12 @@ def main() -> int:
                 _cfg_sync_widgets()
                 _cfg["view"].send({"wm": "toast", "text": "Preparando la medición…"})
                 do_apply()
+                if pending.pop("same_machine", False):
+                    for _ti in range(tabs.count()):            # ya armada → directo a Live
+                        if tabs.tabText(_ti) == "Live":
+                            tabs.setCurrentIndex(_ti); break
+                    _revalidate()
+                    return
                 if pending.get("path"):
                     # La ventana se rearma con la máquina nueva: la configuración
                     # sigue cargada y se abre directo Live (antes volvía vacía).
@@ -3312,8 +3334,12 @@ def main() -> int:
                         else:
                             _cfg_on_message({"wm": "action", "name": os.environ["WM_DEV_ACTION"],
                                              "setup": _cfg.get("setup")})
-                    QtCore.QTimer.singleShot(int(os.environ.get("WM_DEV_SNAP_DELAY", "2500")), lambda: (
-                        win.grab().save(os.environ["WM_DEV_SNAPSHOT"]), print("DEV_SNAPSHOT saved")))
+                    def _dev_save():
+                        try:
+                            win.grab().save(os.environ["WM_DEV_SNAPSHOT"]); print("DEV_SNAPSHOT saved")
+                        except RuntimeError:
+                            pass                       # ventana ya reemplazada
+                    QtCore.QTimer.singleShot(int(os.environ.get("WM_DEV_SNAP_DELAY", "2500")), _dev_save)
                 except Exception as _se:  # noqa: BLE001
                     print("DEV_SNAPSHOT failed:", _se)
             QtCore.QTimer.singleShot(6000, _dev_snap)
@@ -4703,7 +4729,7 @@ def main() -> int:
                     if fi is not None and idx != fi:
                         continue                                   # foco: solo la elegida
                     eu = snap[i] * 1000.0 / (c.sensitivity_mv_per_eu or 1.0)
-                    yf = FV.apply_filter(eu, fs, f1, _wmode, _band_for(c))[_wa:_wb2]
+                    yf = FV.apply_filter(eu, fs, f1, _wmode, _band_for(c), pulses=_kpul)[_wa:_wb2]
                     curve.setData(tms, yf)
                     if _kpul is not None and len(_kpul):
                         pk = np.asarray([p - _wa for p in _kpul if _wa <= p < _wb2], int)
@@ -4781,9 +4807,9 @@ def main() -> int:
                     Yr = snap[it["yi"]] * 1000.0 / (yc.sensitivity_mv_per_eu or 1.0)
                     Xr = snap[it["xi"]] * 1000.0 / (xc.sensitivity_mv_per_eu or 1.0)
                     if _omode.startswith("1X"):
-                        Xf = FV.order_filter(Xr, fs, f1, 1.0); Yf = FV.order_filter(Yr, fs, f1, 1.0)
+                        Xf = FV.order_filter(Xr, fs, f1, 1.0, pulses=_opul); Yf = FV.order_filter(Yr, fs, f1, 1.0, pulses=_opul)
                     elif _omode.startswith("2X"):
-                        Xf = FV.order_filter(Xr, fs, f1, 2.0); Yf = FV.order_filter(Yr, fs, f1, 2.0)
+                        Xf = FV.order_filter(Xr, fs, f1, 2.0, pulses=_opul); Yf = FV.order_filter(Yr, fs, f1, 2.0, pulses=_opul)
                     elif _omode.startswith("Direct"):
                         Xf = FV.apply_filter(Xr, fs, f1, "Direct", _band_for(xc))
                         Yf = FV.apply_filter(Yr, fs, f1, "Direct", _band_for(yc))
@@ -5507,6 +5533,76 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 pass
 
+        def _pick_uploads(pend):
+            """Diálogo: capturas pendientes con casilla (solo la MÁS RECIENTE marcada),
+            fecha, duración y tamaño. Permite borrar de este PC las que no sirven.
+            Devuelve la lista elegida ([] = cancelar)."""
+            import time as _tt, shutil as _sh
+            dlg = QtWidgets.QDialog(win); dlg.setWindowTitle("Subir capturas a la nube")
+            dlg.setMinimumWidth(620)
+            lay = QtWidgets.QVBoxLayout(dlg)
+            lay.addWidget(QtWidgets.QLabel(
+                f"<b>{len(pend)} captura(s) sin subir en este PC.</b> Marca las que quieres subir."))
+            lst = QtWidgets.QListWidget(); lay.addWidget(lst)
+
+            def _fill():
+                lst.clear()
+                for k, m in enumerate(pend):
+                    try:
+                        mb = sum(os.path.getsize(os.path.join(m["_dir"], f))
+                                 for f in os.listdir(m["_dir"])) / 1e6
+                    except Exception:  # noqa: BLE001
+                        mb = 0.0
+                    dur = float(m.get("duration_s") or 0)
+                    ts = _tt.strftime("%d-%b %H:%M", _tt.localtime(float(m.get("started") or 0)))
+                    big = "   ⚠ grande, tarda en subir" if mb > 150 else ""
+                    it = QtWidgets.QListWidgetItem(
+                        f"{m.get('rec_id', '?')}   ·   {ts}   ·   {dur / 60:.1f} min   ·   {mb:.0f} MB{big}")
+                    it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable)
+                    it.setCheckState(QtCore.Qt.Checked if k == 0 else QtCore.Qt.Unchecked)
+                    it.setData(QtCore.Qt.UserRole, k)
+                    lst.addItem(it)
+            _fill()
+
+            def _checked():
+                return [pend[lst.item(i).data(QtCore.Qt.UserRole)] for i in range(lst.count())
+                        if lst.item(i).checkState() == QtCore.Qt.Checked]
+
+            def _delete_unchecked():
+                keep = _checked()
+                drop = [m for m in pend if m not in keep]
+                if not drop:
+                    return
+                if QtWidgets.QMessageBox.question(
+                        dlg, "Borrar de este PC",
+                        f"Se BORRAN de este PC {len(drop)} captura(s) NO marcadas (no están en la "
+                        "nube, no se pueden recuperar).\n\n¿Continuar?",
+                        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                        QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
+                    return
+                for m in drop:
+                    try:
+                        _sh.rmtree(m["_dir"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                pend[:] = keep
+                _fill()
+                for i in range(lst.count()):
+                    lst.item(i).setCheckState(QtCore.Qt.Checked)
+
+            row = QtWidgets.QHBoxLayout()
+            b_del = QtWidgets.QPushButton("Borrar NO marcadas de este PC")
+            b_del.clicked.connect(_delete_unchecked)
+            row.addWidget(b_del); row.addStretch(1)
+            b_cancel = QtWidgets.QPushButton("Cancelar"); b_cancel.clicked.connect(dlg.reject)
+            b_ok = QtWidgets.QPushButton("Subir marcadas"); b_ok.setDefault(True)
+            b_ok.clicked.connect(dlg.accept)
+            row.addWidget(b_cancel); row.addWidget(b_ok)
+            lay.addLayout(row)
+            if dlg.exec() != QtWidgets.QDialog.Accepted:
+                return []
+            return _checked()
+
         def do_sync():
             # 1) ¿hay credenciales/cliente de nube?
             try:
@@ -5532,7 +5628,20 @@ def main() -> int:
                     used_url = getattr(_cc, "SUPABASE_URL", "")
                 except Exception:  # noqa: BLE001
                     used_url = "(no embebida)"
-            # 2) subir EN HILO DE FONDO (no congela la UI)
+            # 2) ELEGIR qué subir: antes subía TODO lo pendiente sin avisar (capturas viejas
+            #    o de horas → "3 pendientes" con una sola toma y cientos de MB por el enlace).
+            try:
+                from core.remote_monitoring.recorder import list_recordings as _lr, is_synced as _iss
+                _pend_all = [m for m in _lr(_rec_folder()) if not _iss(m["_dir"])]
+            except Exception:  # noqa: BLE001
+                _pend_all = []
+            if not _pend_all:
+                _nice("Subir", "<b>No hay capturas pendientes.</b> Todo está en la nube.")
+                _refresh_disk(); return
+            _chosen = _pick_uploads(_pend_all)
+            if not _chosen:
+                _refresh_disk(); return
+            # 3) subir EN HILO DE FONDO (no congela la UI)
             act_sync.setEnabled(False); act_sync.setText("Uploading…")
             res = {}
 
@@ -5542,7 +5651,7 @@ def main() -> int:
                 try:
                     from core.remote_monitoring.recorder import (list_recordings, is_synced,
                                                                  upload_recording)
-                    pend = [m for m in list_recordings(_rec_folder()) if not is_synced(m["_dir"])]
+                    pend = [m for m in _chosen if not is_synced(m["_dir"])]
                     res["total"] = len(pend)
                     for k, m in enumerate(pend):
                         res["progress"] = f"Uploading {k + 1} of {len(pend)}…"
@@ -6075,9 +6184,22 @@ def main() -> int:
             win._lm_timer = _lm_timer
 
         # Auto-subida de pendientes (hilo de fondo; no congela la UI; no sube adquiriendo)
+        # Solo capturas chicas (las grandes se suben a mano, eligiendo en «Subir») y UNA
+        # subida a la vez: antes cada 60 s arrancaba otra en paralelo aunque la anterior
+        # siguiera → la misma captura de cientos de MB subiendo varias veces por el enlace.
+        _AUTO_MAX_MB = 60.0
+        _auto_busy = {"on": False}
+
+        def _rec_mb(d):
+            try:
+                return sum(os.path.getsize(os.path.join(d, f)) for f in os.listdir(d)) / 1e6
+            except Exception:  # noqa: BLE001
+                return 1e9
+
         def _auto_upload():
-            if act_stop.isEnabled():
+            if act_stop.isEnabled() or _auto_busy["on"] or not act_sync.isEnabled():
                 return
+            _auto_busy["on"] = True
             def _w():
                 try:
                     from core.remote_monitoring.recorder import (_sb_client, list_recordings,
@@ -6085,12 +6207,14 @@ def main() -> int:
                     if _sb_client() is None:
                         return
                     _pend = [m for m in list_recordings(_rec_folder())
-                             if not is_synced(m["_dir"])]
+                             if not is_synced(m["_dir"]) and _rec_mb(m["_dir"]) <= _AUTO_MAX_MB]
                     _did = any(upload_recording(m["_dir"]).get("ok") for m in _pend)
                     if _did:
                         QtCore.QTimer.singleShot(0, _refresh_sessions)
                 except Exception:  # noqa: BLE001
                     pass
+                finally:
+                    _auto_busy["on"] = False
             threading.Thread(target=_w, daemon=True).start()
         _auto_timer = QtCore.QTimer(); _auto_timer.timeout.connect(_auto_upload)
         _auto_timer.start(60000)          # cada 60 s intenta subir pendientes
@@ -6147,7 +6271,11 @@ def main() -> int:
     while True:
         if pending.get("path"):
             args.machine_file = pending["path"]; pending["path"] = None
+        import time as _tmb
+        _tb0 = _tmb.time()
         _w = _build_window()
+        if os.environ.get("WM_DEV_SNAPSHOT"):
+            print(f"DEV_BUILD {_tmb.time() - _tb0:.2f}s")
         # Punto decimal SIEMPRE: locale C + coma tecleada → punto al vuelo.
         _cloc = QtCore.QLocale(QtCore.QLocale.C)
         for _sp in _w.findChildren(QtWidgets.QAbstractSpinBox):
@@ -6172,27 +6300,42 @@ def main() -> int:
             _fg = _w.frameGeometry(); _fg.moveCenter(_ag.center()); _w.move(_fg.topLeft())
         except Exception:  # noqa: BLE001
             pass
+        _old = cur["win"]; cur["win"] = _w
+        if _old is not None:
+            # Rearmado SIN parpadeo: la vieja queda visible; la nueva se muestra ya
+            # maximizada pero transparente (sin animación de Windows) y se revela
+            # cuando pintó; recién ahí se retira la vieja.
+            for _stopper in (getattr(_old, "_timer", None), getattr(_old, "_agent", None),
+                             getattr(_old, "_auto_timer", None), getattr(_old, "_lm_timer", None)):
+                try:
+                    _stopper.stop()          # antes los timers viejos seguían vivos →
+                except Exception:            # auto-subidas duplicadas en paralelo
+                    pass
+            try:
+                _w.setWindowOpacity(0.0)
+            except Exception:  # noqa: BLE001
+                pass
         _w.showMaximized()
         _spl = pending.pop("splash", None)
         if _spl is not None:
-            # La pantalla de carga sigue ENCIMA de la ventana nueva hasta que ésta
-            # (y sus vistas web) terminan de pintar; luego se retira.
             try:
                 _spl.setGeometry(_w.screen().availableGeometry()); _spl.raise_()
             except Exception:  # noqa: BLE001
                 pass
-            QtCore.QTimer.singleShot(1800, _spl.close)
-        _old = cur["win"]; cur["win"] = _w
-        if _old is not None:
-            for _stopper in (getattr(_old, "_timer", None), getattr(_old, "_agent", None)):
-                try:
-                    _stopper.stop()
-                except Exception:
-                    pass
+
+        def _reveal(new=_w, old=_old, spl=_spl):
             try:
-                _old.close()
-            except Exception:
+                new.setWindowOpacity(1.0); new.raise_(); new.activateWindow()
+            except Exception:  # noqa: BLE001
                 pass
+            if old is not None:
+                try:
+                    old.close(); old.deleteLater()
+                except Exception:  # noqa: BLE001
+                    pass
+            if spl is not None:
+                QtCore.QTimer.singleShot(250, spl.close)
+        QtCore.QTimer.singleShot(900 if _old is not None else 0, _reveal)
         app.exec()
         if not pending.get("path"):
             break

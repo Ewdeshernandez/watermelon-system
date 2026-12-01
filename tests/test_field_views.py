@@ -74,3 +74,33 @@ def test_trend_buffer_drops_warmup_spike_and_keeps_channels():
     _, yx = tb.series("1X_D", "direct")
     assert np.isnan(yx[0]) and yx[1] == 0.68
     assert tb.last("1Y_D", "direct", 1) == [0.86]
+
+
+def test_sync_order_filter_tracks_runup_and_ignores_rpm_error():
+    # arranque 1000→3000 rpm en 3 s, 1X = 1.0 de amplitud; pulsos reales del keyphasor
+    fs = 16666.0
+    t = np.arange(int(3 * fs)) / fs
+    f = (1000 + 2000 * t / 3) / 60.0
+    ph = 2 * np.pi * np.cumsum(f) / fs
+    x = np.cos(ph) + 0.05 * np.random.default_rng(0).standard_normal(t.size)
+    pulses = np.flatnonzero(np.diff(np.floor(ph / (2 * np.pi))) > 0) + 1
+    y = FV.order_filter(x, fs, f[-1] * 0.99, 1.0, pulses=pulses)      # rpm 1 % errada: no importa
+    for a, b in ((pulses[5], pulses[6]), (pulses[-3], pulses[-2])):
+        assert abs((y[a:b].max() - y[a:b].min()) / 2 - 1.0) < 0.06
+
+
+def test_order_filter_without_pulses_tolerates_small_rpm_error():
+    _, x = _sig(4.0)
+    y = FV.order_filter(x, FS, F1 * 1.003, 1.0)                        # rpm cuantizada −0.3 %
+    mid = slice(len(x) - int(4 * FS / F1), len(x))
+    assert abs((y[mid].max() - y[mid].min()) / 2 - 1.0) < 0.05
+
+
+def test_keyphasor_rpm_not_quantized():
+    from core.remote_monitoring.keyphasor import detect_keyphasor
+    fs = 16666.6667
+    rpm = 7540.98
+    t = np.arange(int(2 * fs)) / fs
+    k = np.where((t * rpm / 60.0) % 1.0 < 0.05, -14.8, -9.9)
+    r = detect_keyphasor(k, fs)
+    assert abs(r.rpm - rpm) < 2.0          # antes 7518.8 (periodo en muestras enteras)
