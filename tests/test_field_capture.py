@@ -43,6 +43,6 @@ def test_field_capture_becomes_rotordynamics_record(tmp_path, monkeypatch):
     assert sw.amp[-1] < sw.amp[k]
     lo, hi = sw.phase[2], sw.phase[-2]
     assert 120 < (hi - lo) % 360 < 240                                # giro de fase ~180°
-    assert {(t.label, t.variable) for t in r.trends} >= {("1YD", "Direct"), ("1YD", "1X")}
+    assert {(t.label, t.variable) for t in r.trends} >= {("1YD Direct", "Direct"), ("1YD 1X", "1X")}
     mid = FC.build(d, t_s=10.0)
     assert abs(mid.channels[0].rpm - 2100) < 120

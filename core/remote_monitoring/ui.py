@@ -605,7 +605,7 @@ def _render_analisis() -> None:
     _render_new_recordings_alert(agent)
     # Las capturas del maletín se analizan en Rotodinámica (un solo lugar para todo).
     st.info("Field recordings (NI case) are analyzed in **Rotodinámica → Fuente: "
-            "Capturas de campo** — waveform, spectrum, orbit, Bode/Polar and trends of the whole run.")
+            "Mediciones Watermelon** — waveform, spectrum, orbit, Bode/Polar and trends of the whole run.")
     try:
         st.page_link("pages/02_Analysis.py", label="Open Rotodinámica →")
     except Exception:  # noqa: BLE001
@@ -629,7 +629,7 @@ def _render_new_recordings_alert(agent: AcqAgent) -> None:
         f"border-radius:10px;color:#9a3412;font-size:13.5px'>🔔 <b>{len(fresh)} new recording(s) "
         f"to analyze</b> — latest <b>{latest.get('rec_id')}</b> "
         f"({(latest.get('duration_s') or 0):.0f} s, {latest.get('machine','')}). "
-        f"Open it in Rotodinámica → Capturas de campo."
+        f"Open it in Rotodinámica → Mediciones Watermelon."
         f"</div>", unsafe_allow_html=True)
     if st.button("Mark as seen", key="rm_seen_btn"):
         seen.update(r.get("rec_id") for r in recs)

@@ -39,6 +39,16 @@ def _is_kph(meta: dict) -> bool:
     return n.startswith("KPH") or "keyphasor" in n.lower() or "pulse" in u
 
 
+def local_time(epoch: float) -> _dt.datetime:
+    """Hora de PLANTA (Colombia, UTC−5) sin tz — el servidor web corre en UTC y
+    mostraba 20:24 para una medición tomada a las 15:24."""
+    try:
+        from zoneinfo import ZoneInfo
+        return _dt.datetime.fromtimestamp(float(epoch), ZoneInfo("America/Bogota")).replace(tzinfo=None)
+    except Exception:  # noqa: BLE001
+        return _dt.datetime.utcfromtimestamp(float(epoch)) - _dt.timedelta(hours=5)
+
+
 def disp_name(name: str) -> str:
     return (name or "").replace("_", "").strip()
 
@@ -148,7 +158,7 @@ def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int 
     p = pulses(X[ki], fs) if ki is not None else np.zeros(0, int)
     revs, rpm_rev = _rev_table(p, fs)
     started = float(man.get("started") or 0.0)
-    t0 = _dt.datetime.fromtimestamp(started) if started else _dt.datetime.now()
+    t0 = local_time(started) if started else _dt.datetime.now()
     name = f"{t0:%Y-%m-%d %H:%M} · {man.get('machine', '')}".strip(" ·")
 
     # ventana de vueltas alrededor del instante pedido
@@ -233,7 +243,7 @@ def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int 
             brg, ax = _bearing_axis(lab)
             times = [t0 + _dt.timedelta(seconds=float(s)) for s in tg]
             for var, vals in (("Direct", ppg), ("1X", amp)):
-                trends.append(Trend(label=lab, bearing=brg, axis=ax, machine=man.get("machine", ""),
+                trends.append(Trend(label=f"{lab} {var}", bearing=brg, axis=ax, machine=man.get("machine", ""),
                                     variable=var, unit=unit, times=times, values=vals,
                                     speed=rg, valid=np.ones(ng, bool),
                                     source=os.path.basename(rec_dir)))
