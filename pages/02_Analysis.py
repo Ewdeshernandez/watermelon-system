@@ -180,15 +180,16 @@ def _diag_panel(diag, zone, zc):
 # =========================================================
 # 1) FUENTE — histórico automático (Supabase) o CSV manual
 # =========================================================
-src = st.radio("Fuente", ["Histórico del activo (automático)", "Capturas de campo (maletín NI)",
-                         "CSV manual (barrido / tendencia)"],
-               horizontal=True, key="an_src")
+_SRC_ONLINE, _SRC_WM, _SRC_CSV = "Monitoreo en línea", "Mediciones Watermelon", "Importar CSV"
+src = (st.segmented_control("Fuente de datos", [_SRC_ONLINE, _SRC_WM, _SRC_CSV],
+                            default=_SRC_ONLINE, selection_mode="single", key="an_src2")
+       or SS.get("an_src2") or _SRC_ONLINE)
 rec: AnalysisRecord | None = None
 hist_caps = None          # capturas del histórico (para Trends, solo en modo histórico)
 cur_iid = None            # instance_id activo (modo histórico) → setpoints configurados
 cur_asset = ""            # nombre del activo (para el nombre del archivo descargado)
 
-if src.startswith("Histórico"):
+if src == _SRC_ONLINE:
     assets = _list_assets()
     if not assets:
         st.info("No hay activos disponibles.")
@@ -214,55 +215,107 @@ if src.startswith("Histórico"):
     _, keys = sessions[labels.index(lsel)]
     with st.spinner("Cargando captura del histórico…"):
         rec = _rec_history(lsel, tuple(keys))
-elif src.startswith("Capturas de campo"):
-    # Retención del disco del servidor: las capturas descargadas se borran a los N días.
+elif src == _SRC_WM:
+    # Mediciones tomadas con Watermelon Rotordynamics (adquisición propia, NI).
+    # Retención del disco del servidor: las descargadas se borran a los N días.
     if not SS.get("_fc_retention_done"):
         SS["_fc_retention_done"] = True
         try:
             import os as _os
             from core.remote_monitoring.recorder import purge_old_recordings
-            # solo en el servidor (WM_PERSIST_DIR): ahí lo local es caché de la nube
             purge_old_recordings(any_recording=bool(_os.environ.get("WM_PERSIST_DIR")))
         except Exception:  # noqa: BLE001
             pass
     _fcaps = [r for r in (_field_caps() or []) if (r.get("duration_s") or 0) > 0]
     if not _fcaps:
-        st.info("Aún no hay capturas del maletín en la nube. En la app de campo: "
+        st.info("Aún no hay mediciones de Watermelon Rotordynamics en la nube. En la app: "
                 "**Iniciar → Detener → Guardar → Subir**.")
         st.stop()
     import datetime as _dtf
-    def _fc_lbl(r):
+
+    def _fc_when(r):
         try:
-            t = _dtf.datetime.fromtimestamp(float(r.get("started") or 0)).strftime("%d %b %Y %H:%M")
+            from core.analysis.field_capture import local_time
+            return local_time(float(r.get("started") or 0))      # hora de planta
         except Exception:  # noqa: BLE001
-            t = ""
-        return f"{r.get('machine') or r.get('instance_id')} · {t} · {float(r.get('duration_s') or 0):.0f} s"
+            return None
+
+    def _fc_lbl(r):
+        w = _fc_when(r)
+        return (f"{r.get('machine') or r.get('instance_id')}  ·  "
+                f"{w:%d %b %Y · %H:%M}  ·  {float(r.get('duration_s') or 0):.0f} s" if w else
+                f"{r.get('machine') or r.get('instance_id')}")
     _fl = [_fc_lbl(r) for r in _fcaps]
-    c0, c1 = st.columns([2, 3])
-    with c0:
-        _fsel = st.selectbox("Captura", _fl, key="an_fcap")
+    _fsel = st.selectbox("Medición", _fl, key="an_fcap")
     _fr = _fcaps[_fl.index(_fsel)]
     cur_iid = _fr.get("instance_id") or None
     cur_asset = _fr.get("machine") or _fr.get("instance_id") or ""
-    with st.spinner("Descargando la captura…"):
+    with st.spinner("Descargando la medición…"):
         _fdir = _field_dir(_fr.get("instance_id", ""), _fr.get("rec_id", ""))
     if not _fdir:
-        st.error("No se pudo descargar la captura de la nube.")
+        st.error("No se pudo descargar la medición de la nube.")
         st.stop()
     _tl = _field_timeline(_fdir)
-    with c1:
-        if len(_tl["rpm"]):
-            _tmax = float(_tl["t"][-1])
-            _ti = st.slider("Instante a analizar (s) — onda, espectro, órbita, tabular",
-                            0.0, round(_tmax, 1), round(_tmax, 1), 0.5, key="an_fcap_t")
-            _k = int(np.argmin(np.abs(_tl["t"] - _ti)))
-            st.caption(f"{_tl['rpm'][_k]:.0f} rpm en ese instante · corrida "
-                       f"{_tl['rpm'].min():.0f}–{_tl['rpm'].max():.0f} rpm · Bode/Polar/Tendencias = "
-                       "toda la corrida")
-        else:
-            _ti = None
-            st.caption("Sin keyphasor en la captura: solo onda/espectro (sin Bode/Polar).")
-    with st.spinner("Procesando la captura…"):
+    _ti = None
+    _rpm_t, _t_t = np.asarray(_tl["rpm"], float), np.asarray(_tl["t"], float)
+    if _rpm_t.size:
+        # Tipo de corrida (System1: eventos Arranque / Parada / Estable)
+        _n = max(1, _rpm_t.size // 10)
+        _r0, _r1, _rmax = float(np.median(_rpm_t[:_n])), float(np.median(_rpm_t[-_n:])), float(_rpm_t.max())
+        _evt = ("Arranque" if _r0 < 0.5 * _rmax <= _r1 else
+                "Parada" if _r1 < 0.5 * _rmax <= _r0 else "Estado estable")
+        _chs = []
+        try:
+            from core.analysis.field_capture import manifest_summary, disp_name, _is_kph
+            _man = manifest_summary(_fdir)
+            _chs = [disp_name(c.get("name", "")) for c in _man.get("channels", []) if not _is_kph(c)]
+            _chs.sort(key=lambda n: (re.sub(r"\D.*", "", n) or "9", 0 if "Y" in n else 1, n))
+            _fsr = float(_man.get("sample_rate_hz") or _man.get("fs") or 0)
+        except Exception:  # noqa: BLE001
+            _fsr = 0.0
+        _w = _fc_when(_fr)
+        _chip = ("display:inline-block;margin:0 8px 6px 0;padding:4px 11px;border-radius:999px;"
+                 "background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);"
+                 "font:600 12px 'IBM Plex Mono',monospace;color:#dbe7f7")
+        st.markdown(
+            "<div style='margin:6px 0 2px;padding:18px 22px;border-radius:14px;"
+            "background:linear-gradient(135deg,#0f2747 0%,#12305e 60%,#173c72 100%);"
+            "box-shadow:0 8px 24px rgba(15,39,71,.18);color:#eaf1fb'>"
+            "<div style='font:700 11px IBM Plex Mono,monospace;letter-spacing:3px;color:#e8a54b'>"
+            f"MEDICIÓN WATERMELON · {_evt.upper()}</div>"
+            f"<div style='font:700 22px IBM Plex Sans,sans-serif;margin:6px 0 10px'>{cur_asset}</div>"
+            f"<span style='{_chip}'>{(_w.strftime('%d %b %Y · %H:%M') if _w else '—')}</span>"
+            f"<span style='{_chip}'>{float(_fr.get('duration_s') or 0):.0f} s</span>"
+            f"<span style='{_chip}'>{_rpm_t.min():,.0f} → {_rmax:,.0f} rpm</span>"
+            + (f"<span style='{_chip}'>{_fsr:,.0f} muestras/s</span>" if _fsr else "")
+            + (f"<span style='{_chip}'>{' · '.join(_chs)}</span>" if _chs else "")
+            + "</div>", unsafe_allow_html=True)
+        _tmax = float(_t_t[-1])
+        _ti = st.slider("Instante a analizar — onda, espectro, órbita, tabular (Bode, Polar y "
+                        "Tendencias usan toda la corrida)", 0.0, round(_tmax, 1), round(_tmax, 1),
+                        0.5, key="an_fcap_t", format="%.1f s")
+        _k = int(np.argmin(np.abs(_t_t - _ti)))
+        # Mini tendencia de velocidad (System1): perfil de la corrida + instante elegido
+        _st = max(1, _rpm_t.size // 1500)
+        _mf = go.Figure()
+        _mf.add_trace(go.Scatter(x=_t_t[::_st], y=_rpm_t[::_st], mode="lines",
+                                 line=dict(color="#12305e", width=1.8), fill="tozeroy",
+                                 fillcolor="rgba(18,48,94,.10)",
+                                 hovertemplate="%{x:.1f} s · %{y:,.0f} rpm<extra></extra>"))
+        _mf.add_vline(x=float(_t_t[_k]), line=dict(color="#e8890c", width=2))
+        _mf.add_trace(go.Scatter(x=[float(_t_t[_k])], y=[float(_rpm_t[_k])], mode="markers+text",
+                                 marker=dict(size=10, color="#e8890c", line=dict(color="white", width=2)),
+                                 text=[f"  {_rpm_t[_k]:,.0f} rpm"], textposition="middle right",
+                                 textfont=dict(family="IBM Plex Mono", size=12, color="#b45309"),
+                                 hoverinfo="skip"))
+        _mf.update_layout(template="plotly_white", height=170, showlegend=False,
+                          margin=dict(l=50, r=20, t=8, b=30),
+                          xaxis=dict(title="", ticksuffix=" s", showgrid=False),
+                          yaxis=dict(title="rpm", gridcolor="rgba(120,140,170,.15)", rangemode="tozero"))
+        st.plotly_chart(_mf, use_container_width=True, config=_NOBAR)
+    else:
+        st.caption("Sin keyphasor en la medición: solo onda y espectro (sin Bode/Polar).")
+    with st.spinner("Procesando la medición…"):
         rec = _field_record(_fdir, _ti)
 else:
     ups = st.file_uploader(
@@ -278,6 +331,27 @@ else:
                 "se habilita la órbita y el shaft centerline.")
         st.stop()
     rec = _record_from(payload)
+
+def _yx_key(label, bearing="", axis=""):
+    """Orden Bently/System1: por cojinete y dentro de él Y antes que X (Y = CH1)."""
+    from core.analysis.model import _bearing_axis
+    b, a = (bearing, axis) if (bearing or axis) else _bearing_axis(label or "")
+    try:
+        bn = int(b)
+    except (TypeError, ValueError):
+        bn = 999
+    return (bn, {"Y": 0, "X": 1}.get((a or "").upper(), 2), label or "")
+
+
+if rec is not None:
+    rec.channels.sort(key=lambda c: _yx_key(c.label, c.bearing, c.axis))
+    rec.bearings.sort(key=lambda b: _yx_key(b.y.label if b.y else b.name))
+    for _b in rec.bearings:
+        if _b.x is not None and _b.y is not None:
+            _b.name = f"{_b.y.label}/{_b.x.label}"
+    rec.sweeps.sort(key=lambda w: _yx_key(w.label))
+    rec.trends.sort(key=lambda t: (_yx_key(t.label, t.bearing, t.axis)[:2],
+                                   {"Direct": 0, "1X": 1, "2X": 2}.get(t.variable or "", 3), t.label))
 
 if rec is None or (not rec.channels and not rec.sweeps and not rec.trends):
     st.warning("No se pudo cargar ningún canal, barrido ni tendencia. "
@@ -1670,12 +1744,8 @@ def _uploaded_trend_block():
     # ---- Controles en popover (la gráfica manda, estilo Shaft Centerline) ----
     _pop = st.popover("⚙ Ajustes", use_container_width=False)
     with _pop:
-        off_h = st.number_input("Corrección de reloj (horas)", value=0.0, step=1.0,
-                                key="utr_off",
-                                help="El archivo trae la fecha/hora del RELOJ del "
-                                     "colector. Si estaba corrido, ajustá aquí "
-                                     "(ej +24 = un día adelante).")
-        _shift = _dt.timedelta(hours=float(off_h))
+        off_h = 0.0
+        _shift = _dt.timedelta(0)
         # Tiempos DESPLAZADOS por sensor (el crudo no se toca).
         stimes = {l: [t + _shift for t in tmap[l].times] for l in sel}
         g0 = min(stimes[l][0] for l in sel if stimes[l])
@@ -1695,17 +1765,22 @@ def _uploaded_trend_block():
                                      "(la rampa del gap tras la parada).")
         spd_on = st.checkbox("Superponer RPM (eje derecho)", key="utr_rpm",
                              help="Vibración vs velocidad durante el evento.")
-        cA, cD = st.columns(2)
-        with cA:
-            al = st.number_input("Alarma", min_value=0.0, value=round(_a0, 1),
-                                 step=1.0, key="utr_al",
-                                 help="0 = sin línea. Prefill del setpoint del cojinete.")
-        with cD:
-            dg = st.number_input("Danger", min_value=0.0, value=round(_d0, 1),
-                                 step=1.0, key="utr_dg")
-        if _shift:
-            st.caption(f"Reloj original del archivo: {_raw_day:%d %b %Y %H:%M}. "
-                       f"Mostrando con {off_h:+g} h.")
+        # Alarma / Danger: SOLO lectura — salen de la configuración de la máquina
+        # (Machines), los mismos valores que usa todo el sistema.
+        al, dg = float(_a0 or 0.0), float(_d0 or 0.0)
+        _u0 = next((tmap[l].unit for l in sel if tmap[l].unit), "")
+        if al or dg:
+            st.markdown(
+                "<div style='display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:4px'>"
+                f"<span><span style='display:inline-block;width:9px;height:9px;border-radius:50%;"
+                f"background:#e8890c;margin-right:6px'></span>Alarma <b style='font-family:IBM Plex Mono'>"
+                f"{al:g} {_u0}</b></span>"
+                f"<span><span style='display:inline-block;width:9px;height:9px;border-radius:50%;"
+                f"background:#dc3545;margin-right:6px'></span>Danger <b style='font-family:IBM Plex Mono'>"
+                f"{dg:g} {_u0}</b></span></div>", unsafe_allow_html=True)
+            st.caption("Desde la configuración de la máquina (Machines).")
+        else:
+            st.caption("Sin Alarma / Danger configurados para estos sensores — se definen en Machines.")
 
     def _crop(lab):
         """(times, values, speed) del sensor en la ventana [lo,hi] (tiempos ya
@@ -1805,8 +1880,7 @@ def _uploaded_trend_block():
     st.caption(f"{len(sel)} sensor(es) · {_npts:,} muestras · {_dur:.0f} min "
                f"({t_min:%d %b %H:%M:%S} → {t_max:%H:%M:%S}){_wnote}{_offn} · {_unit}. "
                "Línea SIN suavizar (evento real). Círculo = pico. "
-               "**⚙ Ajustes**: recortar ventana en tiempo, corregir el reloj y "
-               "fijar alarma/danger.")
+               "**⚙ Ajustes**: recortar la ventana en tiempo. Alarma/Danger desde Machines.")
 
 
 def _trend_block():

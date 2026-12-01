@@ -576,7 +576,7 @@ def record_from_history(label: str, keys) -> AnalysisRecord:
     bearings = []
     for n, (xl, yl) in pair_by_brg.items():
         if xl in ch_by_label and yl in ch_by_label:
-            bearings.append(Bearing(name=f"{xl}/{yl}",
+            bearings.append(Bearing(name=f"{yl}/{xl}",   # Y antes que X (Bently)
                                     x=ch_by_label[xl], y=ch_by_label[yl]))
     bearings.sort(key=lambda b: _name_sort_key(b.x.label))
     return AnalysisRecord(name=label, channels=channels, bearings=bearings)
