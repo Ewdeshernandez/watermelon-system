@@ -64,10 +64,9 @@ NAV_GROUPS = [
             # Diferenciador vs System1/AMS Suite. 🔴 se queda como signature
             # signaling "live data here".
             {"label": "🔴  Live Monitoring", "page": "pages/02_Live_Monitoring.py"},
-            # v3.31.494 — Remote Monitoring: adquisición dinámica en vivo
-            # (maleta NI 9178 + 9234 / simulado) → rotordinámica completa.
-            # Herramienta de analista (admin/specialist), bloqueada a cliente.
-            {"label": "⇄  Remote Monitoring", "page": "pages/02_Remote_Monitoring.py"},
+            # 2026-12-01: Remote Monitoring retirado del nav. Config → Machines,
+            # adquisición → app de campo (maletín), análisis de capturas →
+            # Rotodinámica «Capturas de campo». La página redirige (URL vieja OK).
             # 2026-11-23: Machine Map retirado del nav — Live Monitoring muestra el
             # tren de Machines en vivo con la severidad por sonda (lo mismo, mejor).
             # pages/01b_Machine_Map.py sigue en el repo (abre por URL).

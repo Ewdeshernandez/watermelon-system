@@ -54,7 +54,7 @@ def _legacy_root() -> str:
 RETENTION_DAYS = int(os.environ.get("WM_TRANSIENTS_RETENTION_DAYS", "60") or 60)
 
 
-def purge_old_recordings(days: int = None, root: str = None) -> dict:
+def purge_old_recordings(days: int = None, root: str = None, any_recording: bool = False) -> dict:
     """Borra grabaciones transitorias locales con más de `days` días (por fecha
     de modificación de la carpeta rec_*). Devuelve {'deleted','bytes'}.
 
@@ -75,7 +75,10 @@ def purge_old_recordings(days: int = None, root: str = None) -> dict:
             if not os.path.isdir(inst_dir):
                 continue
             for rid in os.listdir(inst_dir):
-                if not rid.startswith("rec_"):
+                # any_recording: también las capturas del maletín (carpeta por TAG,
+                # con manifest.json) descargadas como caché en el SERVIDOR.
+                if not (rid.startswith("rec_") or (any_recording and os.path.isfile(
+                        os.path.join(inst_dir, rid, "manifest.json")))):
                     continue
                 rec_dir = os.path.join(inst_dir, rid)
                 try:
