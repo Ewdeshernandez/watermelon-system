@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.25"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.26"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2313,6 +2313,22 @@ def main() -> int:
                     f"measured:\n\n{type(e).__name__}: {e}")
                 return
             pending["path"] = path                  # el loop de main reconstruye en caliente
+            # Aviso visible mientras se arma la ventana nueva (antes parecía que la
+            # app se cerraba y se volvía a abrir sola).
+            try:
+                _sp = QtWidgets.QLabel("Preparando la medición…\nAplicando la máquina al hardware")
+                _sp.setWindowFlags(QtCore.Qt.SplashScreen | QtCore.Qt.FramelessWindowHint
+                                   | QtCore.Qt.WindowStaysOnTopHint)
+                _sp.setAlignment(QtCore.Qt.AlignCenter)
+                _sp.setStyleSheet("background:#0f1c2b;color:#eaf1fb;border:1px solid #2b4866;"
+                                  "border-radius:10px;padding:28px 40px;font-size:15px;font-weight:600;")
+                _sp.adjustSize()
+                _g = win.frameGeometry()
+                _sp.move(_g.center() - _sp.rect().center())
+                _sp.show(); app.processEvents()
+                pending["splash"] = _sp
+            except Exception:  # noqa: BLE001
+                pass
             app.quit()
 
         def _form_to_setup():
@@ -5794,6 +5810,9 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             pass
         _w.showMaximized()
+        _spl = pending.pop("splash", None)
+        if _spl is not None:
+            QtCore.QTimer.singleShot(600, _spl.close)
         _old = cur["win"]; cur["win"] = _w
         if _old is not None:
             for _stopper in (getattr(_old, "_timer", None), getattr(_old, "_agent", None)):

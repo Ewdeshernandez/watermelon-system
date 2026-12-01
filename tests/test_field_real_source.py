@@ -60,3 +60,19 @@ def test_machine_file_sim_only_when_launched_in_test_mode(field, tmp_path):
     args = SimpleNamespace(machine_file=_machine_file(tmp_path), sim=True, scenario="",
                            defect="", chassis="cDAQ1", fs=0, machine="")
     assert type(field.build_agent(args).source).__name__ == "SimulatedStreamSource"
+
+
+def test_module_fit_error_points_prox_to_the_9229():
+    from core.modal.acq_backend import ChannelConfig
+    from core.remote_monitoring.ni_stream_source import module_fit_error
+
+    def ch(bnc, name, vr):
+        c = ChannelConfig(bnc_port=bnc, name=name, coupling="DC", sensitivity_mv_per_eu=200.0)
+        c.voltage_range = vr
+        return c
+    info = {"cDAQ1Mod1": {"type": "NI 9234", "vmax": 5.0},
+            "cDAQ1Mod2": {"type": "NI 9229", "vmax": 60.0}}
+    msg = module_fit_error([ch(1, "KPH", 16), ch(2, "1Y_D", 16)], info, "cDAQ1")
+    assert "1YD (BNC 2)" in msg and "NI 9234" in msg and "BNC 5–8 (NI 9229)" in msg
+    assert module_fit_error([ch(5, "1Y_D", 16)], info, "cDAQ1") is None
+    assert module_fit_error([ch(1, "1Y_D", 16)], {}, "cDAQ1") is None
