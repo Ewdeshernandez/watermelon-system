@@ -50,3 +50,11 @@ def test_fix_manifest_fs_leaves_correct_runs(tmp_path, monkeypatch):
     m = json.load(open(os.path.join(d, "manifest.json"))); m.pop("fs_real", None)
     json.dump(m, open(os.path.join(d, "manifest.json"), "w"))
     assert R.fix_manifest_fs(d) is None
+
+
+def test_recordings_use_live_instance_id():
+    from core.remote_monitoring.sim_machine import SimMachine, inst_slug, live_instance_id
+    assert inst_slug("Rotor Kit Siga Group") == "rotor_kit_siga_group"
+    assert inst_slug("Compresor Ñandú #2") == "compresor_nandu_2"
+    assert live_instance_id(SimMachine(name="Rotor Kit Siga Group")) == "rotor_kit_siga_group"
+    assert live_instance_id(SimMachine(name="X", instance_id="sgt300b")) == "sgt300b"

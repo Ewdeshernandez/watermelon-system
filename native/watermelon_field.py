@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.30"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.31"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -97,16 +97,17 @@ def build_agent(args) -> AcqAgent:
     from core.remote_monitoring.ni_stream_source import NIStreamSource
     # Máquina simulada editable (archivo JSON de la biblioteca) — v0.4
     if getattr(args, "machine_file", ""):
-        from core.remote_monitoring.sim_machine import SimMachine
+        from core.remote_monitoring.sim_machine import SimMachine, live_instance_id
         m = SimMachine.load(args.machine_file)
+        _iid = live_instance_id(m)         # mismo id que Live (no el nombre tal cual)
         args.fs = m.fs                     # la máquina manda el muestreo
         args.machine = m.name
         cfg = m.to_stream_config()
         if args.sim:                       # solo si la app se abrió en modo prueba (--sim)
-            return AcqAgent(SimulatedStreamSource(cfg), instance_id=m.name)
+            return AcqAgent(SimulatedStreamSource(cfg), instance_id=_iid)
         # HARDWARE REAL (regla: nunca simular en silencio). Antes "Apply & measure" y
         # abrir una máquina guardada rearmaban SIEMPRE una fuente simulada.
-        return AcqAgent(NIStreamSource(real_stream_config(m, cfg, args.chassis)), instance_id=m.name)
+        return AcqAgent(NIStreamSource(real_stream_config(m, cfg, args.chassis)), instance_id=_iid)
 
     # Banco de pruebas: escenario sim con nombre (proximidad/accel/velocidad/faults)
     if getattr(args, "scenario", ""):
@@ -2218,6 +2219,7 @@ def main() -> int:
                               client=_w(lambda: ed_client.text(), ""),
                               location=_w(lambda: ed_loc.text(), ""),
                               machine_type=_w(lambda: ed_type.text(), ""),
+                              instance_id=_w(lambda: str((_cfg.get("setup") or {}).get("instance_id") or ""), ""),
                               phenomena={k: v for k, v in ph.items() if v != "none"})
 
         def _spec_from_form():
@@ -5703,7 +5705,7 @@ def main() -> int:
                 if m.exec() != QtWidgets.QMessageBox.Yes:
                     return
                 only = False
-            n, freed = clear_recordings(agent.instance_id, only_synced=bool(only))
+            n, freed = clear_recordings(_rec_folder(), only_synced=bool(only))
             rec_state["guard"] = 0
             _refresh_disk()
             QtWidgets.QMessageBox.information(win, "Delete local data",

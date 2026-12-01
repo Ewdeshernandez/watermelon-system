@@ -53,7 +53,7 @@ def test_machine_file_uses_real_hardware(field, tmp_path):
     chans = {c.name: c for c in agent.source.config.channels}
     assert chans["1Y"].voltage_range >= 16 and chans["KPH"].voltage_range >= 16
     assert chans["3V"].voltage_range == 5.0
-    assert agent.source.config.chassis_name == "cDAQ1" and agent.instance_id == "Rotor_Kit"
+    assert agent.source.config.chassis_name == "cDAQ1" and agent.instance_id == "rotor_kit"   # id de Live (slug), no el nombre
 
 
 def test_machine_file_sim_only_when_launched_in_test_mode(field, tmp_path):
