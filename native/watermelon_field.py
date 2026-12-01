@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.34"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.35"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -456,6 +456,40 @@ def main() -> int:
     apply_scale(_auto_scale())
 
     pending = {"path": (args.machine_file or None)}
+
+    # Diagnóstico de campo: qué decide la app al Medir (rearma o no, y por qué). Se
+    # guarda en Documents/Watermelon Rotordynamics/diagnostico.log y se sube a la nube
+    # (bucket transients/diagnostics/) para revisarlo sin estar en el sitio.
+    def _diag(msg):
+        try:
+            import time as _td
+            from core.remote_monitoring.sim_machine import wm_data_root
+            with open(os.path.join(wm_data_root(), "diagnostico.log"), "a", encoding="utf-8") as _f:
+                _f.write(f"{_td.strftime('%Y-%m-%d %H:%M:%S')} v{__version__} {msg}\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _diag_upload():
+        def _w():
+            try:
+                import socket, time as _td
+                from core.remote_monitoring.sim_machine import wm_data_root
+                from core.remote_monitoring.recorder import _sb_client, _BUCKET
+                p = os.path.join(wm_data_root(), "diagnostico.log")
+                c = _sb_client()
+                if c is None or not os.path.isfile(p):
+                    return
+                raw = open(p, "rb").read()[-200_000:]
+                host = "".join(ch if ch.isalnum() else "_" for ch in socket.gethostname())[:40]
+                key = f"diagnostics/{host}/diagnostico.log"
+                st_ = c.storage.from_(_BUCKET)
+                try:
+                    st_.upload(key, raw, {"upsert": "true", "content-type": "text/plain"})
+                except Exception:  # noqa: BLE001
+                    st_.update(key, raw)
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=_w, daemon=True).start()
 
     # Última máquina MEDIDA: la app arranca ya armada con ella (y su configuración
     # cargada). Así «Load + Medir» de la misma máquina no rearma la ventana — antes
@@ -2458,7 +2492,11 @@ def main() -> int:
                     return (round(float(d.get("fs") or 0), 3), sorted(
                         (int(x.get("bnc", 0)), str(x.get("name", "")), str(x.get("kind", "")),
                          round(float(x.get("sensitivity", 0) or 0), 6)) for x in (d.get("sensors") or [])))
-                if _cur and os.path.isfile(_cur) and _canon(SimMachine.load(_cur)) == _canon(m):
+                _ca = _canon(SimMachine.load(_cur)) if (_cur and os.path.isfile(_cur)) else None
+                _cb_ = _canon(m)
+                _diag(f"MEDIR current_file={_cur!r} same={_ca == _cb_} "
+                      f"cur={_ca} new={_cb_}")
+                if _ca is not None and _ca == _cb_:
                     try:
                         m.save(_cur)                 # guarda alarmas/ficha nuevas sin rearmar
                     except Exception:  # noqa: BLE001
@@ -3326,6 +3364,7 @@ def main() -> int:
                     _cfg_send_init(_cfg["imported"], unlocked=6, step=0, toast="File loaded")
                     _cfg_extras_apply(_cfg["imported"])
             elif name == "apply_measure":
+                _diag("CLICK medir")
                 fs = _cb.findings(_cfg["setup"] or {})
                 if _cb.n_errors(fs):
                     _cfg["view"].send({"wm": "findings", "findings": fs,
@@ -3342,6 +3381,8 @@ def main() -> int:
                 do_apply()
                 _carry = {"setup": _cfg.get("setup"), "sid": _cfg.get("sid"), "base": _cfg.get("base")}
                 if pending.pop("same_machine", False):
+                    _diag("RESULT misma maquina -> Live sin rearmar")
+                    _diag_upload()
                     _remember_last(getattr(args, "machine_file", ""), _carry)
                     for _ti in range(tabs.count()):            # ya armada → directo a Live
                         if tabs.tabText(_ti) == "Live":
@@ -3360,6 +3401,11 @@ def main() -> int:
                 from field_ui.builder import ConfigView
                 _cfg["view"] = ConfigView()
                 _cfg["view"].message.connect(_cfg_on_message)
+                try:      # si el motor web se cae, la vista se recarga sola = "se cerró y volvió"
+                    _cfg["view"].view.page().renderProcessTerminated.connect(
+                        lambda st_, code: _diag(f"WEBVIEW config renderer terminated status={st_} code={code}"))
+                except Exception:  # noqa: BLE001
+                    pass
                 # La pantalla nueva reemplaza rail + pestañas + botonera Qt (quedan ocultos
                 # como modelo interno de la adquisición).
                 for _w in (cfg_rail, cfg_tabs, btn_refresh, btn_next, btn_cloud, btn_savefile,
@@ -6229,6 +6275,11 @@ def main() -> int:
         try:
             from field_ui.web_skin import FieldSkin
             live_skin = FieldSkin()
+            try:
+                live_skin.view.page().renderProcessTerminated.connect(
+                    lambda st_, code: _diag(f"WEBVIEW live renderer terminated status={st_} code={code}"))
+            except Exception:  # noqa: BLE001
+                pass
             tabs.insertTab(1, live_skin, "Live")
         except Exception as _le:  # noqa: BLE001
             live_skin = None
@@ -6366,6 +6417,8 @@ def main() -> int:
             QtCore.QTimer.singleShot(350, lambda d=_rpdir: _open_recording(d))
         return win
 
+    _diag(f"APP start argv={sys.argv[1:]} start_machine={pending.get('path')!r} "
+          f"start_cfg={'si' if pending.get('cfg') else 'no'}")
     cur = {"win": None}
     while True:
         if pending.get("path"):
@@ -6374,7 +6427,12 @@ def main() -> int:
                 pending["reuse_win"] = cur["win"]   # misma ventana, contenido nuevo
         import time as _tmb
         _tb0 = _tmb.time()
+        _diag(f"BUILD start reuse={pending.get('reuse_win') is not None} "
+              f"machine_file={getattr(args, 'machine_file', '')!r}")
         _w = _build_window()
+        _diag(f"BUILD done {(_tmb.time() - _tb0):.2f}s")
+        if pending.get("cfg") is None and cur["win"] is not None:
+            _diag_upload()
         if os.environ.get("WM_DEV_SNAPSHOT"):
             print(f"DEV_BUILD {_tmb.time() - _tb0:.2f}s")
         # Punto decimal SIEMPRE: locale C + coma tecleada → punto al vuelo.
