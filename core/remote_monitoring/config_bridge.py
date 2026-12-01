@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from core.remote_monitoring.builder_spec import _SDEF, merge_builder_spec
+from core.remote_monitoring.builder_spec import _SDEF, fit_bncs_to_hardware, merge_builder_spec
 from core.remote_monitoring.config import (
     UNITS_BY_TYPE,
     AcqSetup,
@@ -103,8 +103,11 @@ def init_message(setup: AcqSetup, *, host: str, library: List[Dict[str, Any]],
             "step": (0 if not built else 1) if step is None else step}
 
 
-def handle_build(setup_dict: Dict[str, Any], spec: Dict[str, Any]) -> Dict[str, Any]:
+def handle_build(setup_dict: Dict[str, Any], spec: Dict[str, Any],
+                 hw: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     new, rep = merge_builder_spec(setup_from_dict(setup_dict), spec or {})
+    new, moved = fit_bncs_to_hardware(new, hw)
+    rep["bnc"] = [[lab, old, nw] for lab, old, nw in moved]
     return {"wm": "setup", "setup": normalize(new), "report": rep}
 
 

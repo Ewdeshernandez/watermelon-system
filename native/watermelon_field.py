@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.26"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.27"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2844,6 +2844,38 @@ def main() -> int:
             _tok = _cfg["tok"]
             QtCore.QTimer.singleShot(1200, lambda: _cfg_sync_widgets() if _tok == _cfg["tok"] else None)
 
+        def _cfg_hw():
+            """Módulos del chasis detectados: [{slot, kind: px|vb}] (px = proximidad DC
+            NI 9229, vb = vibración NI 9234). Cacheado; [] sin hardware/driver."""
+            if _cfg.get("hw") is not None:
+                return _cfg["hw"]
+            out = []
+            try:
+                import re as _re
+                from nidaqmx.system import System as _Sys
+                for d in _Sys.local().devices:
+                    mm = _re.search(r"Mod(\d+)$", d.name or "")
+                    pt = str(getattr(d, "product_type", "") or "").upper()
+                    kind = "px" if "9229" in pt else "vb" if "9234" in pt else None
+                    if mm and kind:
+                        out.append({"slot": int(mm.group(1)), "kind": kind})
+            except Exception:  # noqa: BLE001
+                out = []
+            _cfg["hw"] = out
+            return out
+
+        def _cfg_fit_hw(setup, why=""):
+            """Ajusta los BNC al hardware detectado; devuelve (setup, texto del aviso)."""
+            try:
+                from core.remote_monitoring.builder_spec import fit_bncs_to_hardware as _fit
+                setup, moved = _fit(setup, _cfg_hw())
+            except Exception:  # noqa: BLE001
+                return setup, ""
+            if not moved:
+                return setup, ""
+            return setup, ("BNC ajustados al hardware de la maleta" + (f" ({why})" if why else "") + ": "
+                           + ", ".join(f"{l.replace('_', '')} {o}→{n}" for l, o, n in moved))
+
         def _cfg_library():
             """Máquinas para "Load": primero las de la NUBE (la fuente única), después
             las de este PC que NO están en la nube. Una copia local de una máquina que
@@ -2941,8 +2973,10 @@ def main() -> int:
             if setup is None:
                 _cfg["view"].send({"wm": "toast", "text": "Could not load that machine"})
                 return
+            setup, _fit_msg = _cfg_fit_hw(setup)
             _cfg_send_init(setup, sid=sid, base=base, unlocked=6, step=0,
-                           toast=f"Loaded {setup.machine.name}" + (f" · v{base}" if base else ""))
+                           toast=f"Loaded {setup.machine.name}" + (f" · v{base}" if base else "")
+                           + (f" — {_fit_msg}. Pulsa Guardar para conservarlo." if _fit_msg else ""))
             _cfg_sync_widgets()
             try:
                 _unlock_all_tabs()
@@ -3089,7 +3123,7 @@ def main() -> int:
                                built=False, toast="New machine — fill the asset record, then Continuar")
                 _built["ok"] = False
             elif name == "build":
-                out = _cb.handle_build(_cfg["setup"] or {}, m.get("spec") or {})
+                out = _cb.handle_build(_cfg["setup"] or {}, m.get("spec") or {}, hw=_cfg_hw())
                 _cfg["setup"] = out["setup"]
                 _built["ok"] = True
                 _layout_ui["spec"] = m.get("spec") or {}
@@ -3140,6 +3174,12 @@ def main() -> int:
                     _cfg["view"].send({"wm": "findings", "findings": fs,
                                        "toast": "Fix Validation errors before measuring"})
                     return
+                _fs0 = _cfg_current_setup()
+                if _fs0 is not None:
+                    _fs1, _fit_msg = _cfg_fit_hw(_fs0, "antes de medir")
+                    if _fit_msg:
+                        _cfg["setup"] = _cb.normalize(_fs1)
+                        _cfg["view"].send({"wm": "setup", "setup": _cfg["setup"], "toast": _fit_msg})
                 _cfg_sync_widgets()
                 _cfg["view"].send({"wm": "toast", "text": "Preparando la medición…"})
                 do_apply()

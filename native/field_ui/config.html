@@ -316,6 +316,7 @@ function stepConstructor(){
   if(REPORT){var a=REPORT.added||[],k=REPORT.matched||[],o=REPORT.not_in_train||[],g=REPORT.suggested||[],x=REPORT.removed||[];
     rep='<div class="callout"><b>Built:</b> '+(a.length?'+'+a.length+' new probe(s) '+esc(a.map(disp).join(', '))+' · ':'')+k.length+' existing kept as-is'+
       (x.length?' · '+x.length+' removed (not in the drawn train): '+esc(x.map(disp).join(', ')):'')+
+      ((REPORT.bnc||[]).length?' · BNC from the detected hardware: '+esc(REPORT.bnc.map(function(b){return disp(b[0])+' '+b[2];}).join(', ')):'')+
       (o.length?' · '+o.length+' not in the drawn train, kept because they feed Live: '+esc(o.map(disp).join(', ')):'')+'. Continue to <b>Sensors &amp; layout</b>.'+
       (g.length?'<br><b>Suggested, not added</b> (this machine reads the protection rack — only probes wired to the rack exist): '+esc(g.map(disp).join(', '))+'. Add them in Sensors &amp; layout only if they are really installed.':'')+'</div>';}
   $('main').innerHTML=(!(S.layout&&S.layout.machines&&S.layout.machines.length)&&S.channels.length?

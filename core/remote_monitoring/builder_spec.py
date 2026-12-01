@@ -191,3 +191,52 @@ def merge_builder_spec(setup: AcqSetup, spec: Dict[str, Any],
         or new.machine.n_bearings
     return new, {"added": added, "matched": matched, "not_in_train": not_in_train,
                  "suggested": suggested, "removed": removed}
+
+
+# ---------------------------------------------------------------------------
+# BNC según el HARDWARE detectado (maleta Watermelon)
+# ---------------------------------------------------------------------------
+# Cada ranura del chasis = 4 BNC: ranura s → BNC (s-1)*4+1 … s*4. Las sondas de
+# proximidad y el keyphasor necesitan el módulo de proximidad DC (NI 9229, ±60 V,
+# lee el gap); acelerómetros/velocímetros van al de vibración (NI 9234, IEPE).
+# hw = [{"slot": 6, "kind": "px"}, {"slot": 1, "kind": "vb"}, ...]
+
+def _need_kind(ch: ChannelRow) -> str:
+    return "px" if ch.sensor_type in ("proximity", "keyphasor") else "vb"
+
+
+def fit_bncs_to_hardware(setup: AcqSetup, hw: Optional[List[Dict[str, Any]]]
+                         ) -> Tuple[AcqSetup, List[Tuple[str, int, int]]]:
+    """Pone cada sonda en un BNC de un módulo que la puede medir. Respeta las que
+    ya están bien; mueve las demás al primer BNC libre del tipo correcto (orden
+    del tren: keyphasor → cojinetes Y/X). Devuelve (setup, [(label, viejo, nuevo)]).
+    Sin hardware detectado no cambia nada. Canales del rack (Modbus) o derivados
+    no se tocan."""
+    if not hw:
+        return setup, []
+    ports: Dict[str, List[int]] = {"px": [], "vb": []}
+    kind_of: Dict[int, str] = {}
+    for m in sorted(hw, key=lambda m: int(m.get("slot") or 0)):
+        k, sl = m.get("kind"), int(m.get("slot") or 0)
+        if k in ports and sl > 0:
+            for p in range((sl - 1) * 4 + 1, sl * 4 + 1):
+                ports[k].append(p)
+                kind_of[p] = k
+    new = copy.deepcopy(setup)
+    movable = [c for c in new.channels if not c.modbus and not c.derived_from]
+    used = {c.bnc_port for c in new.channels if c.modbus or c.derived_from}
+    todo = []
+    for c in movable:
+        if kind_of.get(c.bnc_port) == _need_kind(c) and c.bnc_port not in used:
+            used.add(c.bnc_port)
+        else:
+            todo.append(c)
+    changes = []
+    for c in todo:
+        free = [p for p in ports.get(_need_kind(c), []) if p not in used]
+        if not free:
+            continue                         # no hay módulo: lo avisa la validación/arranque
+        old, c.bnc_port = c.bnc_port, free[0]
+        used.add(free[0])
+        changes.append((c.point_label, old, free[0]))
+    return new, changes
