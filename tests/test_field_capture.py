@@ -1,0 +1,48 @@
+import numpy as np
+
+from core.analysis import field_capture as FC
+from core.remote_monitoring import recorder as R
+
+
+def _make_run(tmp_path, monkeypatch):
+    """Arranque sintético 600→3600 rpm con crítica a 2000 rpm, keyphasor + 1Y/1X."""
+    monkeypatch.setattr(R, "_persist_root", lambda: str(tmp_path))
+    fs = 16666.0
+    t = np.arange(int(20 * fs)) / fs
+    rpm = 600 + 3000 * t / 20
+    ph = 2 * np.pi * np.cumsum(rpm / 60.0) / fs
+    r = rpm / 2000.0
+    amp = 2.0 / np.sqrt((1 - r ** 2) ** 2 + (2 * 0.08 * r) ** 2) * r ** 2    # mil pp
+    lag = np.arctan2(2 * 0.08 * r, 1 - r ** 2)
+    y = -10.0 + 0.2 * (amp / 2) * np.cos(ph - lag)                          # V (200 mV/mil)
+    x = -10.0 + 0.2 * (amp / 2) * np.cos(ph - lag - np.pi / 2)
+    kph = np.where((ph / (2 * np.pi)) % 1.0 < 0.04, -14.8, -9.8)
+    rec = R.TransientRecorder("rk", fs, [
+        {"name": "KPH 1", "units": "pulses/rev", "coupling": "DC", "bnc_port": 21, "sensitivity_mv_per_eu": 1.0},
+        {"name": "1Y_D", "units": "mil pp", "coupling": "DC", "bnc_port": 22, "sensitivity_mv_per_eu": 200.0},
+        {"name": "1X_D", "units": "mil pp", "coupling": "DC", "bnc_port": 23, "sensitivity_mv_per_eu": 200.0}],
+        rec_id="run", fs_source=lambda: fs)
+    blk = int(0.1 * fs)
+    data = np.vstack([kph, y, x]).astype(np.float32)
+    for a in range(0, data.shape[1] - blk + 1, blk):
+        rec.append(data[:, a:a + blk])
+    rec.stop()
+    return rec.dir
+
+
+def test_field_capture_becomes_rotordynamics_record(tmp_path, monkeypatch):
+    d = _make_run(tmp_path, monkeypatch)
+    r = FC.build(d)
+    assert [c.label for c in r.channels] == ["1YD", "1XD"]          # Y antes que X
+    c = r.channels[0]
+    assert c.spr == 128 and c.unit == "µm pp" and abs(c.rpm - 3600) < 80   # 32 vueltas promediadas en rampa
+    assert len(r.bearings) == 1 and r.bearings[0].name == "1YD/1XD"
+    sw = {s.label: s for s in r.sweeps}["1YD 1X"]
+    k = int(np.argmax(sw.amp))
+    assert abs(sw.rpm[k] - 2000) < 150                                # crítica
+    assert sw.amp[-1] < sw.amp[k]
+    lo, hi = sw.phase[2], sw.phase[-2]
+    assert 120 < (hi - lo) % 360 < 240                                # giro de fase ~180°
+    assert {(t.label, t.variable) for t in r.trends} >= {("1YD", "Direct"), ("1YD", "1X")}
+    mid = FC.build(d, t_s=10.0)
+    assert abs(mid.channels[0].rpm - 2100) < 120

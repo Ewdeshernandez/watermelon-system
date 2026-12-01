@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.32"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.33"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -457,6 +457,51 @@ def main() -> int:
 
     pending = {"path": (args.machine_file or None)}
 
+    def _reset_window(w):
+        """Vacía una ventana ya construida para armar adentro la máquina nueva: detiene
+        adquisición y timers y borra barra/menú/acciones/contenido. Mientras se arma lo
+        nuevo no se procesan eventos → la pantalla conserva la imagen anterior (sin
+        parpadeo, sin cerrar la ventana)."""
+        for _st in (getattr(w, "_timer", None), getattr(w, "_agent", None),
+                    getattr(w, "_auto_timer", None), getattr(w, "_lm_timer", None)):
+            try:
+                _st.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        for t in w.findChildren(QtCore.QTimer):
+            try:
+                t.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        _kill = (QtCore.QTimer, QtGui.QAction, QtGui.QShortcut, QtWidgets.QToolBar,
+                 QtWidgets.QDockWidget, QtWidgets.QDialog)
+        for ch in list(w.children()):
+            try:
+                if isinstance(ch, QtWidgets.QLayout) or isinstance(ch, QtCore.QThread):
+                    continue
+                py_obj = not type(ch).__module__.startswith("PySide6")
+                if isinstance(ch, QtWidgets.QToolBar):
+                    w.removeToolBar(ch)
+                elif isinstance(ch, QtWidgets.QDockWidget):
+                    w.removeDockWidget(ch)
+                elif isinstance(ch, QtGui.QAction):
+                    w.removeAction(ch)
+                if isinstance(ch, _kill) or py_obj:
+                    ch.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            c = w.takeCentralWidget()
+            if c is not None:
+                c.deleteLater()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            w.setMenuBar(QtWidgets.QMenuBar())      # Qt borra la anterior
+            w.setStatusBar(QtWidgets.QStatusBar())
+        except Exception:  # noqa: BLE001
+            pass
+
     def _build_window():
         agent = build_agent(args)
         vib = [(i, c) for i, c in enumerate(agent.channels) if not is_keyphasor_channel(c)]
@@ -472,7 +517,14 @@ def main() -> int:
         LABEL_TO_MODE = {v: k for k, v in MODE_LABELS.items()}
         _mode_labels = [MODE_LABELS.get(m, m) for m in MODES]
         tc = TransientCapture(TransientConfig(fmax_hz=min(2000.0, args.fs / 2.5)))
-        win = QtWidgets.QMainWindow()
+        # Medir / abrir sesión con OTRA máquina: se REUSA la misma ventana del sistema y
+        # solo se cambia su contenido (antes se cerraba una ventana y se abría otra → en
+        # la maleta se veía como si el programa se reiniciara).
+        win = pending.pop("reuse_win", None)
+        if win is not None:
+            _reset_window(win)
+        else:
+            win = QtWidgets.QMainWindow()
         win.setWindowTitle(f"Watermelon Rotordynamics  ·  v{__version__}")
         win.resize(1360, 860)
         rec_state = {"rec": None}
@@ -526,7 +578,11 @@ def main() -> int:
                 row = QtWidgets.QHBoxLayout(); row.addStretch(1); row.addWidget(bar); row.addStretch(1)
                 lay.addSpacing(18); lay.addLayout(row)
                 lay.addStretch(1)
-                cov.setGeometry(win.frameGeometry())
+                cov.setStyleSheet("#wmCover{background:#0f1c2b;border:1px solid #2b4866;"
+                                  "border-radius:12px;}QLabel{color:#eaf1fb;background:transparent;}")
+                cov.resize(460, 190)
+                _g = win.frameGeometry()
+                cov.move(_g.center() - cov.rect().center())
                 cov.show(); cov.raise_()
                 for _ in range(3):
                     app.processEvents()
@@ -6271,6 +6327,8 @@ def main() -> int:
     while True:
         if pending.get("path"):
             args.machine_file = pending["path"]; pending["path"] = None
+            if cur["win"] is not None:
+                pending["reuse_win"] = cur["win"]   # misma ventana, contenido nuevo
         import time as _tmb
         _tb0 = _tmb.time()
         _w = _build_window()
@@ -6288,54 +6346,33 @@ def main() -> int:
                             pos = le.cursorPosition(); le.setText(txt.replace(",", ".")); le.setCursorPosition(pos)
                     return _f
                 _le.textEdited.connect(_mk(_le))
-        # Auto-ajuste a la pantalla donde se abre el software: maximiza en la pantalla
-        # bajo el cursor (multi-monitor) y acota tamaño/mínimo al área disponible
-        # (mini-PC de campo con pantalla chica no queda recortado).
-        try:
-            _scr = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or app.primaryScreen()
-            _ag = _scr.availableGeometry()
-            _w.setMinimumSize(min(1024, _ag.width()), min(680, _ag.height()))
-            _w.resize(min(1360, int(_ag.width() * 0.96)),
-                      min(860, int(_ag.height() * 0.95)))
-            _fg = _w.frameGeometry(); _fg.moveCenter(_ag.center()); _w.move(_fg.topLeft())
-        except Exception:  # noqa: BLE001
-            pass
         _old = cur["win"]; cur["win"] = _w
-        if _old is not None:
-            # Rearmado SIN parpadeo: la vieja queda visible; la nueva se muestra ya
-            # maximizada pero transparente (sin animación de Windows) y se revela
-            # cuando pintó; recién ahí se retira la vieja.
-            for _stopper in (getattr(_old, "_timer", None), getattr(_old, "_agent", None),
-                             getattr(_old, "_auto_timer", None), getattr(_old, "_lm_timer", None)):
-                try:
-                    _stopper.stop()          # antes los timers viejos seguían vivos →
-                except Exception:            # auto-subidas duplicadas en paralelo
-                    pass
+        _reused = _old is _w
+        if not _reused:
+            # Auto-ajuste a la pantalla donde se abre el software: maximiza en la pantalla
+            # bajo el cursor (multi-monitor) y acota tamaño/mínimo al área disponible
+            # (mini-PC de campo con pantalla chica no queda recortado).
             try:
-                _w.setWindowOpacity(0.0)
+                _scr = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or app.primaryScreen()
+                _ag = _scr.availableGeometry()
+                _w.setMinimumSize(min(1024, _ag.width()), min(680, _ag.height()))
+                _w.resize(min(1360, int(_ag.width() * 0.96)),
+                          min(860, int(_ag.height() * 0.95)))
+                _fg = _w.frameGeometry(); _fg.moveCenter(_ag.center()); _w.move(_fg.topLeft())
             except Exception:  # noqa: BLE001
                 pass
-        _w.showMaximized()
+            _w.showMaximized()
+        else:
+            _w.show()                    # misma ventana: conserva tamaño/posición/maximizado
         _spl = pending.pop("splash", None)
-        if _spl is not None:
-            try:
-                _spl.setGeometry(_w.screen().availableGeometry()); _spl.raise_()
-            except Exception:  # noqa: BLE001
-                pass
 
-        def _reveal(new=_w, old=_old, spl=_spl):
-            try:
-                new.setWindowOpacity(1.0); new.raise_(); new.activateWindow()
-            except Exception:  # noqa: BLE001
-                pass
-            if old is not None:
+        def _reveal(spl=_spl):
+            if spl is not None:
                 try:
-                    old.close(); old.deleteLater()
+                    spl.close()
                 except Exception:  # noqa: BLE001
                     pass
-            if spl is not None:
-                QtCore.QTimer.singleShot(250, spl.close)
-        QtCore.QTimer.singleShot(900 if _old is not None else 0, _reveal)
+        QtCore.QTimer.singleShot(350 if _reused else 0, _reveal)
         app.exec()
         if not pending.get("path"):
             break

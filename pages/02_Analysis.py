@@ -50,6 +50,31 @@ def _record_from(payload) -> AnalysisRecord:
     return build_record([_F(n, b) for n, b in payload])
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def _field_caps():
+    """Capturas del maletín (app de campo) en la nube, más recientes primero."""
+    from core.remote_monitoring.recorder import cloud_recordings_all
+    return cloud_recordings_all(limit=80)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _field_dir(instance_id, rec_id):
+    from core.remote_monitoring.recorder import download_recording
+    return download_recording(instance_id, rec_id)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _field_timeline(rec_dir):
+    from core.analysis.field_capture import timeline
+    return timeline(rec_dir)
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=24)
+def _field_record(rec_dir, t_s):
+    from core.analysis.field_capture import build
+    return build(rec_dir, t_s=t_s)
+
+
 @st.cache_data(ttl=120, show_spinner=False)
 def _list_assets():
     from core.instance_state import get_instance, list_reportable_instances
@@ -155,7 +180,8 @@ def _diag_panel(diag, zone, zc):
 # =========================================================
 # 1) FUENTE — histórico automático (Supabase) o CSV manual
 # =========================================================
-src = st.radio("Fuente", ["Histórico del activo (automático)", "CSV manual (barrido / tendencia)"],
+src = st.radio("Fuente", ["Histórico del activo (automático)", "Capturas de campo (maletín NI)",
+                         "CSV manual (barrido / tendencia)"],
                horizontal=True, key="an_src")
 rec: AnalysisRecord | None = None
 hist_caps = None          # capturas del histórico (para Trends, solo en modo histórico)
@@ -188,6 +214,46 @@ if src.startswith("Histórico"):
     _, keys = sessions[labels.index(lsel)]
     with st.spinner("Cargando captura del histórico…"):
         rec = _rec_history(lsel, tuple(keys))
+elif src.startswith("Capturas de campo"):
+    _fcaps = [r for r in (_field_caps() or []) if (r.get("duration_s") or 0) > 0]
+    if not _fcaps:
+        st.info("Aún no hay capturas del maletín en la nube. En la app de campo: "
+                "**Iniciar → Detener → Guardar → Subir**.")
+        st.stop()
+    import datetime as _dtf
+    def _fc_lbl(r):
+        try:
+            t = _dtf.datetime.fromtimestamp(float(r.get("started") or 0)).strftime("%d %b %Y %H:%M")
+        except Exception:  # noqa: BLE001
+            t = ""
+        return f"{r.get('machine') or r.get('instance_id')} · {t} · {float(r.get('duration_s') or 0):.0f} s"
+    _fl = [_fc_lbl(r) for r in _fcaps]
+    c0, c1 = st.columns([2, 3])
+    with c0:
+        _fsel = st.selectbox("Captura", _fl, key="an_fcap")
+    _fr = _fcaps[_fl.index(_fsel)]
+    cur_iid = _fr.get("instance_id") or None
+    cur_asset = _fr.get("machine") or _fr.get("instance_id") or ""
+    with st.spinner("Descargando la captura…"):
+        _fdir = _field_dir(_fr.get("instance_id", ""), _fr.get("rec_id", ""))
+    if not _fdir:
+        st.error("No se pudo descargar la captura de la nube.")
+        st.stop()
+    _tl = _field_timeline(_fdir)
+    with c1:
+        if len(_tl["rpm"]):
+            _tmax = float(_tl["t"][-1])
+            _ti = st.slider("Instante a analizar (s) — onda, espectro, órbita, tabular",
+                            0.0, round(_tmax, 1), round(_tmax, 1), 0.5, key="an_fcap_t")
+            _k = int(np.argmin(np.abs(_tl["t"] - _ti)))
+            st.caption(f"{_tl['rpm'][_k]:.0f} rpm en ese instante · corrida "
+                       f"{_tl['rpm'].min():.0f}–{_tl['rpm'].max():.0f} rpm · Bode/Polar/Tendencias = "
+                       "toda la corrida")
+        else:
+            _ti = None
+            st.caption("Sin keyphasor en la captura: solo onda/espectro (sin Bode/Polar).")
+    with st.spinner("Procesando la captura…"):
+        rec = _field_record(_fdir, _ti)
 else:
     ups = st.file_uploader(
         "Registro CSV importado (uno o varios canales)", type=["csv"],
