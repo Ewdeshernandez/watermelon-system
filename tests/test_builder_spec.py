@@ -103,3 +103,34 @@ def test_default_phase_reference_and_orbit_pair():
     assert chs["1X_D"].keyphasor_ref == "KPH" and chs["1X_D"].pair_ref == "1Y_D"
     assert chs["1Y_D"].pair_ref == "1X_D" and chs["3Y_D"].pair_ref == "3X_D"
     assert chs["1H_D"].keyphasor_ref == "KPH" and chs["1H_D"].pair_ref == ""
+
+
+CASE_HW = [{"slot": s, "kind": "vb"} for s in range(1, 6)] + [{"slot": 6, "kind": "px"}]
+
+
+def test_bncs_follow_detected_hardware():
+    """Maleta: WM-VB (9234) en ranuras 1-5, WM-PX (9229) en la 6 → KPH/1Y/1X = 21/22/23."""
+    from core.remote_monitoring.builder_spec import fit_bncs_to_hardware
+    from core.remote_monitoring.config import AcqSetup, MachineConfig
+    one = {"sensors": [{"n": "KPH", "k": "kph"}, {"n": "1YD", "k": "prox", "ang": "45°L"},
+                       {"n": "1XD", "k": "prox", "ang": "45°R"}, {"n": "1HA", "k": "accel"}]}
+    setup = AcqSetup(machine=MachineConfig(name="RK"), channels=spec_to_channels(one))
+    new, moved = fit_bncs_to_hardware(setup, CASE_HW)
+    bnc = {c.point_label: c.bnc_port for c in new.channels}
+    assert bnc["KPH"] == 21 and bnc["1Y_D"] == 22 and bnc["1X_D"] == 23
+    assert 1 <= bnc["1H_A"] <= 20
+    # ya bien ubicadas → no se mueven
+    again, moved2 = fit_bncs_to_hardware(new, CASE_HW)
+    assert moved2 == [] and {c.point_label: c.bnc_port for c in again.channels} == bnc
+    # sin hardware detectado (web) → no cambia nada
+    assert fit_bncs_to_hardware(setup, None)[1] == []
+
+
+def test_handle_build_reports_bnc_moves():
+    from core.remote_monitoring import config_bridge as cb
+    spec = {"machines": [{"type": "rotor", "name": "Rotor Kit", "bearings": 1}],
+            "sensors": [{"n": "KPH", "k": "kph"}, {"n": "1YD", "k": "prox", "ang": "45°L"},
+                        {"n": "1XD", "k": "prox", "ang": "45°R"}]}
+    out = cb.handle_build(cb.normalize(cb.blank_setup("RK")), spec, hw=CASE_HW)
+    assert [c["bnc_port"] for c in out["setup"]["channels"]] == [21, 22, 23]
+    assert ["KPH", 1, 21] in out["report"]["bnc"]
