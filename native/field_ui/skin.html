@@ -33,6 +33,30 @@ body{font-family:var(--sans);color:var(--ink);background:#05080c;background-imag
 .embed .main{grid-template-columns:1fr 290px!important;min-height:calc(100vh - 2px)}
 @media(max-width:980px){.embed .main{grid-template-columns:1fr!important}.embed .side{display:flex!important;flex-direction:column}}
 .embed .view:not(#mon){display:none!important}
+.pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;padding:12px;align-items:start}
+.pcard{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--za);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:9px}
+.pcard.zb{border-left-color:var(--zb)} .pcard.zc{border-left-color:var(--zc)} .pcard.zd{border-left-color:var(--zd)}
+.pcard .ph{display:flex;align-items:baseline;gap:8px}
+.pcard .ph b{font:700 16px var(--mono);color:var(--cyan);letter-spacing:.02em}
+.pcard .ph span{font:500 11px var(--sans);color:var(--mute)}
+.pcard .zch{margin-left:auto;font:800 10px var(--sans);padding:2px 9px;border-radius:999px;background:rgba(39,192,138,.14);color:var(--za);border:1px solid rgba(39,192,138,.4)}
+.pcard .zch.zb{background:rgba(230,185,63,.14);color:var(--zb);border-color:rgba(230,185,63,.4)}
+.pcard .zch.zd{background:rgba(236,75,82,.16);color:var(--zd);border-color:rgba(236,75,82,.45)}
+.pcard .pm{display:flex;align-items:center;gap:14px}
+.pcard .big{display:flex;flex-direction:column}
+.pcard .big .v{font:600 30px var(--mono);color:var(--ink);font-variant-numeric:tabular-nums;line-height:1}
+.pcard .big small{font:500 10px var(--mono);color:var(--dim);letter-spacing:.06em;text-transform:uppercase;margin-top:4px}
+.pcard .pol{margin-left:auto}
+.pcard .bar{position:relative;height:8px;border-radius:4px;background:#0b1622;border:1px solid var(--line)}
+.pcard .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--za)}
+.pcard .bar u{position:absolute;top:-3px;bottom:-3px;width:2px}
+.pcard .kv{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.pcard .kv div{display:flex;flex-direction:column;background:#0f1d2b;border:1px solid var(--line);border-radius:7px;padding:6px 8px}
+.pcard .kv small{font:600 9px var(--mono);color:var(--dim);letter-spacing:.08em}
+.pcard .kv b{font:600 13px var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.pcard .kv b.warn{color:var(--zc)}
+.pcard .spk{width:100%;height:46px}
+.pcard .spkl{font:500 9px var(--mono);color:var(--dim);display:flex;justify-content:space-between}
 .idle-msg{font-family:var(--mono);font-size:12px;color:var(--mute);padding:26px 18px;text-align:center}
 .live.off{color:var(--dim)!important} .live.off .d{background:var(--dim)!important;animation:none!important;box-shadow:none!important}
 .titlebar{display:flex;align-items:center;gap:10px;padding:9px 14px;background:linear-gradient(180deg,#0f1d2b,#0b1521);border-bottom:1px solid var(--line)}
@@ -195,7 +219,7 @@ if(location.search.indexOf('embed')>=0||location.hash.indexOf('embed')>=0)
           </div>
         </div>
         <div class="card" style="flex:1">
-          <div class="hd"><h2>Osciloscopio en vivo</h2><span class="tag">20 ms/div</span><span class="live" id="livechip"><span class="d"></span>ADQUIRIENDO</span></div>
+          <div class="hd"><h2 id="ptitle">Puntos de medición</h2><span class="tag" id="ptag">Direct · 1X · 2X · gap · tendencia 6 min</span><span class="live" id="livechip"><span class="d"></span>ADQUIRIENDO</span></div>
           <div class="lanes">
             <div class="lane"><div class="lab"><b style="color:var(--cyan)">6XD</b><small>Gen NDE</small></div><div class="trace"><svg viewBox="0 0 480 46" preserveAspectRatio="none" style="width:200%"><g class="scrollwrap"><path d="M0 23 Q15 2 30 23 T60 23 T90 23 T120 23 T150 23 T180 23 T210 23 T240 23 T270 23 T300 23 T330 23 T360 23 T390 23 T420 23 T450 23 T480 23" fill="none" stroke="var(--zd)" stroke-width="2"/></g></svg></div><div class="amp"><span class="vd">44.1</span><small>&micro;m pp</small></div></div>
             <div class="lane"><div class="lab"><b style="color:var(--cyan)">6YD</b><small>Gen NDE</small></div><div class="trace"><svg viewBox="0 0 480 46" preserveAspectRatio="none" style="width:200%"><g class="scrollwrap" style="animation-duration:3s"><path d="M0 23 Q15 5 30 23 T60 23 Q75 40 90 23 T120 23 Q135 6 150 23 T180 23 T210 23 Q225 39 240 23 T270 23 T300 23 T330 23 T360 23 T390 23 T420 23 T450 23 T480 23" fill="none" stroke="var(--zd)" stroke-width="2"/></g></svg></div><div class="amp"><span class="vd">42.7</span><small>&micro;m pp</small></div></div>
@@ -725,10 +749,60 @@ if(location.search.indexOf('embed')>=0||location.hash.indexOf('embed')>=0)
       if(m.idle){ idleLanes(m.lanes); idleSide(m.bearings); if(window.__wmLiveReset) window.__wmLiveReset(); }
     }catch(e){}
   };
+  // ---- Tarjetas por punto (reemplazan el osciloscopio) ----
+  function fmt(v,d){ return (v==null||isNaN(v))?'—':(+v).toFixed(d==null?2:d); }
+  function polar(a,ph,scale){
+    var r=26,c=30, L=(a&&scale)?Math.min(1,a/scale)*r:0, t=(ph||0)*Math.PI/180;
+    var x=c+L*Math.sin(t), y=c-L*Math.cos(t);
+    return '<svg class="pol" width="60" height="60" viewBox="0 0 60 60">'+
+      '<circle cx="30" cy="30" r="26" fill="none" stroke="#27425e"/><circle cx="30" cy="30" r="13" fill="none" stroke="#1f344a"/>'+
+      '<line x1="30" y1="4" x2="30" y2="56" stroke="#1f344a"/><line x1="4" y1="30" x2="56" y2="30" stroke="#1f344a"/>'+
+      (L>0?'<line x1="30" y1="30" x2="'+x.toFixed(1)+'" y2="'+y.toFixed(1)+'" stroke="#ec4b52" stroke-width="2.4" stroke-linecap="round"/>'+
+        '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3" fill="#ec4b52"/>':'')+
+      '<text x="30" y="11" text-anchor="middle" font-size="7" fill="#5f7389" font-family="IBM Plex Mono">0°</text></svg>';
+  }
+  function spark(vals,al,dg){
+    var W=300,H=46; if(!vals||vals.length<2) return '<svg class="spk" viewBox="0 0 300 46"><text x="150" y="27" text-anchor="middle" font-size="10" fill="#5f7389" font-family="IBM Plex Mono">tendencia: acumulando…</text></svg>';
+    var mx=Math.max.apply(null,vals.concat([dg||0,al||0]))*1.1||1, n=vals.length, pts='';
+    vals.forEach(function(v,i){ pts+=(i?' ':'')+(i/(n-1)*W).toFixed(1)+','+(H-2-(v/mx)*(H-4)).toFixed(1); });
+    function hl(v,col){ if(!v) return ''; var yy=(H-2-(v/mx)*(H-4)).toFixed(1); return '<line x1="0" x2="'+W+'" y1="'+yy+'" y2="'+yy+'" stroke="'+col+'" stroke-dasharray="4 3" stroke-width="1"/>'; }
+    return '<svg class="spk" viewBox="0 0 300 46" preserveAspectRatio="none">'+hl(al,'#e6b93f')+hl(dg,'#ec4b52')+
+      '<polyline points="'+pts+'" fill="none" stroke="#34c6e8" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>';
+  }
+  function renderCards(data){
+    var el=document.querySelector('#mon .lanes'); if(!el) return;
+    var pts=(data.channels||[]).filter(function(c){return c.kind!=='keyphasor';});
+    if(!pts.length) return;
+    var h='<div class="pcards">';
+    pts.forEach(function(c){
+      var z=c.danger&&c.direct>=c.danger?'zd':(c.alarm&&c.direct>=c.alarm?'zb':'');
+      var full=Math.max(c.danger||0,c.direct||0)*1.25||1;
+      var unit=String(c.unit||'').split(' ')[0];
+      var gapBad=(c.kind==='prox')&&(c.gap>-2||c.gap<-18);
+      h+='<div class="pcard '+z+'"><div class="ph"><b>'+esc(c.name)+'</b><span>'+esc(c.sub||'')+(c.bn?' · cojinete '+c.bn:'')+'</span>'+
+         '<span class="zch '+z+'">'+(z==='zd'?'DANGER':z==='zb'?'ALERT':'OK')+'</span></div>'+
+         '<div class="pm"><div class="big"><span class="v">'+fmt(c.direct,3)+'</span><small>'+esc(c.unit||'')+' · Direct</small></div>'+
+         polar(c.a1,c.p1,(c.danger||c.direct||1))+'</div>'+
+         '<div class="bar"><i style="width:'+Math.min(100,(c.direct/full)*100).toFixed(1)+'%;background:'+(z==='zd'?'var(--zd)':z==='zb'?'var(--zb)':'var(--za)')+'"></i>'+
+         (c.alarm?'<u style="left:'+(c.alarm/full*100).toFixed(1)+'%;background:var(--zb)"></u>':'')+
+         (c.danger?'<u style="left:'+(c.danger/full*100).toFixed(1)+'%;background:var(--zd)"></u>':'')+'</div>'+
+         '<div class="kv"><div><small>1X</small><b>'+fmt(c.a1)+(c.p1!=null?' ∠'+fmt(c.p1,0)+'°':'')+'</b></div>'+
+         '<div><small>2X</small><b>'+fmt(c.a2)+'</b></div>'+
+         '<div><small>GAP</small><b class="'+(gapBad?'warn':'')+'">'+(c.kind==='prox'?fmt(c.gap,2)+' V':'—')+'</b></div></div>'+
+         spark(c.spark,c.alarm,c.danger)+
+         '<div class="spkl"><span>últimos 6 min · Direct '+esc(unit)+'</span><span>Alert '+fmt(c.alarm)+' · Danger '+fmt(c.danger)+'</span></div></div>';
+    });
+    el.innerHTML=h+'</div>';
+  }
   // colorea los cojinetes del tren con la zona real que llega en applyLive
   var _orig=window.applyLive;
   window.applyLive=function(data){
-    _orig && _orig(data);
+    _orig && _orig({rpm:data.rpm, bearings:data.bearings});   // panel derecho
+    // ~3 actualizaciones/s alcanzan para leer valores (no repintar 11 veces por segundo)
+    window.__wmCardN=(window.__wmCardN||0)+1;
+    if(window.__wmCardN%4===1){ try{ renderCards(data); }catch(e){} }
+    try{ var cs=document.querySelector('.side .chstat .t');
+      if(cs) cs.textContent='Canales · '+(data.channels||[]).length+' adquiriendo'; }catch(e){}
     try{
       chip(true);
       (data.bearings||[]).forEach(function(b){

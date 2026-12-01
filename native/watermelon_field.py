@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.27"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.28"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -863,6 +863,20 @@ def main() -> int:
                 return False
         win._tb_watch = _ResizeWatch(win)
         win.installEventFilter(win._tb_watch)
+        # Flecha » de desborde con ícono PROPIO: el ícono del sistema en macOS
+        # (QAppleIconEngine / SF Symbols) tumba la app al pintarse.
+        try:
+            _ext = tb.findChild(QtWidgets.QToolButton, "qt_toolbar_ext_button")
+            if _ext is not None:
+                _pm = QtGui.QPixmap(14, 14); _pm.fill(QtCore.Qt.transparent)
+                _pp = QtGui.QPainter(_pm); _pp.setRenderHint(QtGui.QPainter.Antialiasing)
+                _pp.setPen(QtGui.QPen(QtGui.QColor("#9db6cd"), 1.6))
+                for _x0 in (3, 7):
+                    _pp.drawLine(_x0, 3, _x0 + 4, 7); _pp.drawLine(_x0 + 4, 7, _x0, 11)
+                _pp.end()
+                _ext.setIcon(QtGui.QIcon(_pm))
+        except Exception:  # noqa: BLE001
+            pass
 
         # Toolbar contextual (opción a): acciones de DATOS (Start/Stop/Save/Upload/Delete)
         # + ajustes de adquisición (Mode/Destino) + sus separadores sólo se ven FUERA de
@@ -3246,8 +3260,14 @@ def main() -> int:
                         for _ti in range(tabs.count()):
                             _mh = tabs.widget(_ti).minimumSizeHint()
                             print("DEV_MIN tab", tabs.tabText(_ti), _mh.width(), _mh.height())
+                    if os.environ.get("WM_DEV_START"):
+                        QtCore.QTimer.singleShot(0, do_start)
                     if os.environ.get("WM_DEV_TAB"):
                         tabs.setCurrentIndex(int(os.environ["WM_DEV_TAB"]))
+                    if os.environ.get("WM_DEV_AN"):
+                        for _r in range(an_rail.count()):
+                            if an_rail.item(_r).text() == os.environ["WM_DEV_AN"]:
+                                an_rail.setCurrentRow(_r)
                     if os.environ.get("WM_DEV_RESIZE"):
                         _rw, _rh = (int(x) for x in os.environ["WM_DEV_RESIZE"].split("x"))
                         win.showNormal(); win.setMinimumSize(1, 1); win.resize(_rw, _rh)
@@ -3274,10 +3294,27 @@ def main() -> int:
                                                      pending_count)
         ALARM_DEF = {"prox": (2.5, 4.0), "vel": (2.8, 4.5), "accel": (4.5, 7.1)}
 
+        # Alert / Danger CONFIGURADOS por canal (Configuration → Channel editor). Antes
+        # se usaban valores fijos por tipo de sensor y lo configurado no contaba.
+        _ch_limits = {}
+        try:
+            if getattr(args, "machine_file", ""):
+                from core.remote_monitoring.sim_machine import SimMachine as _SM
+                for _s in _SM.load(args.machine_file).sensors:
+                    if (_s.alarm or 0) > 0 or (_s.danger or 0) > 0:
+                        _ch_limits[_s.name] = (float(_s.alarm or 0), float(_s.danger or 0))
+        except Exception:  # noqa: BLE001
+            _ch_limits = {}
+
         def _alarm_for(c):
             if args.alarm or args.danger:
                 return args.alarm, args.danger
+            if c.name in _ch_limits:
+                return _ch_limits[c.name]
             return ALARM_DEF.get(_ckind(c), (0.0, 0.0))
+
+        from core.remote_monitoring import field_views as FV
+        _dn = FV.disp                      # etiqueta de pantalla: 1Y_D → 1YD
 
         def _amp3(eu0, fs, f1, kind, kph0=None, runout=None, band=(0.0, 0.0)):
             """Overall + 1X + 2X en la convención de la NORMA del sensor:
@@ -3337,12 +3374,12 @@ def main() -> int:
             w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
             v.setContentsMargins(18, 2, 18, 2); v.setSpacing(2)
             if not first:                                   # divisor sutil entre métricas
-                w.setStyleSheet("border-left:1px solid #eef2f7;")
+                w.setStyleSheet(f"border-left:1px solid {LINE};")
             lab = QtWidgets.QLabel(label)
             lab.setStyleSheet("border:none; color:#8a97ab; font-size:10px; font-weight:700;"
                               " letter-spacing:.06em;")
             val = QtWidgets.QLabel("—")
-            val.setStyleSheet(f"border:none; color:{NAVY}; font-size:18px; font-weight:800;"
+            val.setStyleSheet(f"border:none; color:{INK}; font-size:18px; font-weight:800;"
                               " font-family:'IBM Plex Mono','IBM Plex Mono',monospace;")
             v.addWidget(lab); v.addWidget(val); sv[key] = val
             sl.addWidget(w)
@@ -3434,44 +3471,83 @@ def main() -> int:
         an_tabs = QtWidgets.QTabWidget()
         an_tabs.addTab(mon_w, "Monitoring")
 
-        # --- Tendencias (overall por cojinete vs tiempo; se acumula SIEMPRE) ---
+        # --- Tendencias: varios canales, variable a elegir, Alert / Danger ---
         trend_w = QtWidgets.QWidget(); trend_l = QtWidgets.QVBoxLayout(trend_w)
         _trh = QtWidgets.QHBoxLayout()
-        _trh.addWidget(QtWidgets.QLabel(
-            "<b>Tendencias</b>  <span style='color:#8aa0b6'>overall por cojinete vs tiempo</span>"))
-        _trh.addStretch(1); trend_l.addLayout(_trh)
-        gl_trend = pg.GraphicsLayoutWidget(); trend_l.addWidget(gl_trend, 1)
-        p_trend = gl_trend.addPlot(); p_trend.showGrid(x=True, y=True, alpha=0.12)
-        p_trend.setLabel("left", "Overall"); p_trend.setLabel("bottom", "tiempo (s)")
+        _trh.addWidget(QtWidgets.QLabel("<b>Tendencias</b>"))
+        _trh.addStretch(1)
+        _trh.addWidget(QtWidgets.QLabel("Variable:"))
+        cb_tvar = QtWidgets.QComboBox()
+        for _k, _lbl in FV.TREND_VARS:
+            cb_tvar.addItem(_lbl, _k)
+        _trh.addWidget(cb_tvar)
+        _trh.addWidget(QtWidgets.QLabel("  Ventana:"))
+        cb_twin = QtWidgets.QComboBox(); cb_twin.addItems(["5 min", "30 min", "2 h", "Todo"])
+        cb_twin.setCurrentText("30 min"); _trh.addWidget(cb_twin)
+        chk_tlim = QtWidgets.QCheckBox("Alert / Danger"); chk_tlim.setChecked(True)
+        _trh.addWidget(chk_tlim)
+        trend_l.addLayout(_trh)
+        _trb = QtWidgets.QHBoxLayout(); trend_l.addLayout(_trb, 1)
+        lst_tch = QtWidgets.QListWidget(); lst_tch.setFixedWidth(170)
+        lst_tch.setStyleSheet("QListWidget{background:%s;border:1px solid %s;border-radius:8px;}" % (PANEL, LINE))
+        for (_ti, _tcc) in vib:
+            _itm = QtWidgets.QListWidgetItem(_dn(_tcc.name))
+            _itm.setData(QtCore.Qt.UserRole, _tcc.name)
+            _itm.setFlags(_itm.flags() | QtCore.Qt.ItemIsUserCheckable)
+            _itm.setCheckState(QtCore.Qt.Checked)
+            lst_tch.addItem(_itm)
+        _trb.addWidget(lst_tch)
+        gl_trend = pg.GraphicsLayoutWidget(); _trb.addWidget(gl_trend, 1)
+        p_trend = gl_trend.addPlot(axisItems={"bottom": pg.DateAxisItem(orientation="bottom")})
+        p_trend.showGrid(x=True, y=True, alpha=0.10)
+        p_trend.getAxis("left").enableAutoSIPrefix(False)
         p_trend.addLegend(offset=(10, 10))
         trend_curves = {}
-        trend_buf = {"t": [], "v": {}}
+        trend_lim = {"al": pg.InfiniteLine(angle=0, pen=pg.mkPen("#e6b93f", width=1.2, style=QtCore.Qt.DashLine),
+                                           label="Alert {value:.2f}", labelOpts={"color": "#e6b93f", "position": 0.03}),
+                     "dg": pg.InfiniteLine(angle=0, pen=pg.mkPen("#ec4b52", width=1.2, style=QtCore.Qt.DashLine),
+                                           label="Danger {value:.2f}", labelOpts={"color": "#ec4b52", "position": 0.03})}
+        p_trend.addItem(trend_lim["al"]); p_trend.addItem(trend_lim["dg"])
+        trend_buf = {"t": [], "v": {}}                     # (compat: ya no se usa)
+        trend_tb = FV.TrendBuffer(warmup_s=4.0)
         an_tabs.addTab(trend_w, "Trends")
 
         # --- Onda (ANÁLISIS: formas de onda + espectro) ---
         ond_w = QtWidgets.QWidget(); ond_l = QtWidgets.QVBoxLayout(ond_w)
         top = QtWidgets.QHBoxLayout()
-        top.addWidget(QtWidgets.QLabel("<b>Waveforms</b>"))
+        top.addWidget(QtWidgets.QLabel("<b>Forma de onda</b>"))
         top.addWidget(QtWidgets.QLabel(
-            "<i style='color:#8aa0b6'>double-click a waveform = view it alone with its spectrum (FFT) · "
-            "double-click again = back to all</i>"))
-        top.addStretch(1); ond_l.addLayout(top)
+            "<i style='color:#8aa0b6'>arranca en el keyphasor (○) · doble clic = una sola con su "
+            "espectro</i>"))
+        top.addStretch(1)
+        top.addWidget(QtWidgets.QLabel("Vueltas:"))
+        cb_wrevs = QtWidgets.QComboBox(); cb_wrevs.addItems(["2", "4", "8", "16"])
+        cb_wrevs.setCurrentText("4"); top.addWidget(cb_wrevs)
+        top.addWidget(QtWidgets.QLabel("  Filtro:"))
+        cb_wfilt = QtWidgets.QComboBox(); cb_wfilt.addItems(FV.FILTERS)
+        cb_wfilt.setToolTip("Direct = banda de medición del canal (quita el ruido de alta frecuencia)\n"
+                            "1X / 2X = solo ese orden de la velocidad · Sin filtro = señal cruda")
+        top.addWidget(cb_wfilt)
+        ond_l.addLayout(top)
         gl = pg.GraphicsLayoutWidget(); ond_l.addWidget(gl, 1)
         gl.ci.setContentsMargins(2, 2, 2, 2); gl.ci.setSpacing(2)
         wave_curves = []; wave_plots = []; wave_stats = []; wave_pills = []; wave_kph = []
         for r, (i, c) in enumerate(vib):
-            p = gl.addPlot(row=r, col=0); p.showGrid(x=False, y=True, alpha=0.06)  # limpio, casi blanco
+            p = gl.addPlot(row=r, col=0); p.showGrid(x=True, y=True, alpha=0.10)
             col = SENSOR_COLORS.get(_ckind(c), CORN)
-            p.setLabel("left", c.name, color=col)
+            for _ax in ("left", "bottom"):
+                p.getAxis(_ax).enableAutoSIPrefix(False)     # sin "(x0.001)": unidades reales
+            p.setLabel("left", f"{_dn(c.name)}  ({(c.units or '').split()[0]})", color=col)
             p.getAxis("bottom").setStyle(showValues=(r == len(vib) - 1))
-            wave_curves.append(p.plot(pen=pg.mkPen(col, width=1.5)))
-            # Marcador de KEYPHASOR: punto ámbar sobre la onda en cada pulso once-per-rev
-            # (la referencia de fase, como el "Keyphasor dot" de Bently).
-            kphm = pg.ScatterPlotItem(size=9, symbol="t",
-                                      brush=pg.mkBrush(SENSOR_COLORS["keyphasor"]),
-                                      pen=pg.mkPen("w", width=1))
+            if r == len(vib) - 1:
+                p.setLabel("bottom", "Tiempo (ms)")
+            p.addLine(y=0, pen=pg.mkPen("#2b4866", width=1))
+            wave_curves.append(p.plot(pen=pg.mkPen(col, width=1.8)))
+            # KEYPHASOR estilo Bently: punto HUECO (blank) sobre la onda en cada vuelta.
+            kphm = pg.ScatterPlotItem(size=11, symbol="o", brush=pg.mkBrush(None),
+                                      pen=pg.mkPen("#f8fafc", width=2))
             p.addItem(kphm); wave_kph.append(kphm)
-            pill = pg.TextItem(c.name, color="w", anchor=(0, 0), fill=pg.mkBrush(col))
+            pill = pg.TextItem(_dn(c.name), color="w", anchor=(0, 0), fill=pg.mkBrush(col))
             p.addItem(pill); wave_pills.append(pill)
             stt = pg.TextItem("", color=MUTE, anchor=(1, 0)); p.addItem(stt); wave_stats.append(stt)
             wave_plots.append(p)
@@ -3512,23 +3588,48 @@ def main() -> int:
         p_spec.scene().sigMouseMoved.connect(_spec_mouse)
         an_tabs.addTab(ond_w, "Waveform")
 
-        # --- Espectro (FFT de un canal seleccionado, con marcas 1X/2X/3X) ---
+        # --- Espectro: span por ÓRDENES de la velocidad real (10X por defecto) ---
         spec_w = QtWidgets.QWidget(); spec_ly = QtWidgets.QVBoxLayout(spec_w)
         _sph = QtWidgets.QHBoxLayout()
-        _sph.addWidget(QtWidgets.QLabel("<b>Espectro</b>  <span style='color:#8aa0b6'>FFT · 1X/2X/3X</span>"))
+        _sph.addWidget(QtWidgets.QLabel("<b>Espectro</b>"))
+        lbl_spec_info = QtWidgets.QLabel(""); lbl_spec_info.setStyleSheet("color:#8aa0b6;")
+        _sph.addWidget(lbl_spec_info)
         _sph.addStretch(1); _sph.addWidget(QtWidgets.QLabel("Canal:"))
         cb_spec_ch = QtWidgets.QComboBox()
         for (_sci, _scc) in vib:
-            cb_spec_ch.addItem(_scc.name)
-        _sph.addWidget(cb_spec_ch); spec_ly.addLayout(_sph)
-        gl_spec2 = pg.GraphicsLayoutWidget(); spec_ly.addWidget(gl_spec2, 1)
-        p_spec2 = gl_spec2.addPlot(); p_spec2.showGrid(x=True, y=True, alpha=0.12)
-        p_spec2.setLabel("left", "amplitud"); p_spec2.setLabel("bottom", "Frecuencia (CPM)")
-        spec_curve2 = p_spec2.plot(pen=pg.mkPen(CORN, width=1.5))
+            cb_spec_ch.addItem(_dn(_scc.name))
+        _sph.addWidget(cb_spec_ch)
+        _sph.addWidget(QtWidgets.QLabel("  Span:"))
+        cb_spec_span = QtWidgets.QComboBox(); cb_spec_span.addItems(FV.SPANS)
+        cb_spec_span.setToolTip("10X / 20X / 50X = múltiplos de la velocidad REAL (se ajusta solo)\n"
+                                "Fmax de Acquisition = el Fmax configurado para el tipo de sensor")
+        _sph.addWidget(cb_spec_span)
+        _sph.addWidget(QtWidgets.QLabel("  Eje:"))
+        cb_spec_unit = QtWidgets.QComboBox(); cb_spec_unit.addItems(["CPM", "Hz", "Órdenes"])
+        _sph.addWidget(cb_spec_unit)
+        spec_ly.addLayout(_sph)
+        _spb = QtWidgets.QHBoxLayout(); spec_ly.addLayout(_spb, 1)
+        gl_spec2 = pg.GraphicsLayoutWidget(); _spb.addWidget(gl_spec2, 1)
+        p_spec2 = gl_spec2.addPlot(); p_spec2.showGrid(x=True, y=True, alpha=0.10)
+        for _ax in ("left", "bottom"):
+            p_spec2.getAxis(_ax).enableAutoSIPrefix(False)
+        spec_curve2 = p_spec2.plot(pen=pg.mkPen(CORN, width=1.6), fillLevel=0,
+                                   brush=pg.mkBrush(52, 198, 232, 40))
         _spec_ord = []
-        for _ko in range(1, 4):
-            _oln = pg.InfiniteLine(angle=90, pen=pg.mkPen(AMBER, width=1, style=QtCore.Qt.DashLine))
-            p_spec2.addItem(_oln); _spec_ord.append(_oln)
+        for _ko in range(1, 11):
+            _oln = pg.InfiniteLine(angle=90, pen=pg.mkPen(REDL if _ko == 1 else AMBER if _ko == 2 else "#3b5878",
+                                                          width=1, style=QtCore.Qt.DashLine))
+            _olb = pg.TextItem(f"{_ko}X", color=(REDL if _ko == 1 else AMBER if _ko == 2 else "#7d97b3"),
+                               anchor=(0.5, 1.0))
+            p_spec2.addItem(_oln); p_spec2.addItem(_olb); _spec_ord.append((_oln, _olb))
+        # tabla de órdenes a la derecha (1X..10X con amplitud)
+        tbl_ord = QtWidgets.QTableWidget(10, 2)
+        tbl_ord.setHorizontalHeaderLabels(["Orden", "Amplitud"])
+        tbl_ord.verticalHeader().setVisible(False); tbl_ord.setShowGrid(False)
+        tbl_ord.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        tbl_ord.setFixedWidth(220); tbl_ord.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        tbl_ord.setFocusPolicy(QtCore.Qt.NoFocus)
+        _spb.addWidget(tbl_ord)
         an_tabs.addTab(spec_w, "Spectrum")
 
         # --- Tabular (lista de puntos: gap/overall/1X/zona) ---
@@ -3650,27 +3751,58 @@ def main() -> int:
         orb_focus = {"k": None}
         if orb_ok:
             orb_w = QtWidgets.QWidget(); orb_l = QtWidgets.QVBoxLayout(orb_w)
-            orb_l.addWidget(QtWidgets.QLabel(
-                "<b>Orbits</b> <i style='color:#8aa0b6'>— oriented to the probe angle "
-                "(Y=45°L · X=45°R) · double-click = view one · double-click again = back</i>"))
+            _oh = QtWidgets.QHBoxLayout()
+            _oh.addWidget(QtWidgets.QLabel("<b>Órbita</b>"))
+            _oh.addWidget(QtWidgets.QLabel(
+                "<i style='color:#8aa0b6'>vista desde el motor · sondas a su ángulo real · ○ = keyphasor · "
+                "doble clic = una sola</i>"))
+            _oh.addStretch(1)
+            _oh.addWidget(QtWidgets.QLabel("Filtro:"))
+            cb_ofilt = QtWidgets.QComboBox()
+            cb_ofilt.addItems(["Direct (promediada)", "1X", "2X", "Sin filtro"])
+            cb_ofilt.setToolTip("Direct promediada = una vuelta promedio sincronizada al keyphasor\n"
+                                "(quita el ruido y lo no síncrono) · 1X / 2X = solo ese orden (elipse)")
+            _oh.addWidget(cb_ofilt)
+            _oh.addWidget(QtWidgets.QLabel("  Vueltas:"))
+            cb_orevs = QtWidgets.QComboBox(); cb_orevs.addItems(["1", "4", "8"]); cb_orevs.setCurrentText("4")
+            _oh.addWidget(cb_orevs)
+            orb_l.addLayout(_oh)
             gl_orb = pg.GraphicsLayoutWidget(); orb_l.addWidget(gl_orb, 1)
-            gl_orb.ci.setContentsMargins(2, 2, 2, 2); gl_orb.ci.setSpacing(2)
+            gl_orb.ci.setContentsMargins(2, 2, 2, 2); gl_orb.ci.setSpacing(6)
             ncol = 2 if len(orb_pairs) > 1 else 1
+            _ring_pen = pg.mkPen("#24405c", width=1)
             for k, (brg, (yi, yc), (xi, xc)) in enumerate(orb_pairs):
                 p = gl_orb.addPlot(row=k // ncol, col=k % ncol)
-                p.setAspectLocked(True); p.showGrid(x=True, y=True, alpha=0.12)
+                p.setAspectLocked(True); p.showGrid(x=False, y=False)
                 p.hideAxis("left"); p.hideAxis("bottom"); p.setMenuEnabled(False)
-                p.addLine(x=0, pen=pg.mkPen("#e6ecf5")); p.addLine(y=0, pen=pg.mkPen("#e6ecf5"))
+                p.setMouseEnabled(x=False, y=False)
+                aY = _mo.radians(_probe_angle(yc.name)); aX = _mo.radians(_probe_angle(xc.name))
                 it = dict(
-                    p=p, yi=yi, xi=xi, yc=yc, xc=xc, brg=brg,
-                    aY=_mo.radians(_probe_angle(yc.name)), aX=_mo.radians(_probe_angle(xc.name)),
-                    curve=p.plot(pen=pg.mkPen(CORN, width=1.7)),
+                    p=p, yi=yi, xi=xi, yc=yc, xc=xc, brg=brg, aY=aY, aX=aX,
+                    rings=[p.plot(pen=_ring_pen) for _ in range(4)],
+                    ax_y=p.plot(pen=pg.mkPen("#3b5878", width=1, style=QtCore.Qt.DashLine)),
+                    ax_x=p.plot(pen=pg.mkPen("#3b5878", width=1, style=QtCore.Qt.DashLine)),
+                    ax_v=p.plot(pen=pg.mkPen("#2b4866", width=1)),
+                    lbl_y=pg.TextItem(f"{_dn(yc.name)} 45°L", color="#9db6cd", anchor=(0.5, 1.0)),
+                    lbl_x=pg.TextItem(f"{_dn(xc.name)} 45°R", color="#9db6cd", anchor=(0.5, 1.0)),
+                    lbl_tdc=pg.TextItem("0° TDC", color="#5f77a3", anchor=(0.5, 1.0)),
+                    lbl_scale=pg.TextItem("", color="#7d97b3", anchor=(0, 0)),
+                    rot=p.plot(pen=pg.mkPen("#7d97b3", width=1.6)),
+                    rot_head=p.plot(pen=None, symbol="t", symbolSize=10, symbolBrush="#7d97b3",
+                                    symbolPen=None),
+                    lbl_rot=pg.TextItem("", color="#7d97b3", anchor=(0, 0.5)),
+                    ghosts=[p.plot(pen=pg.mkPen(52, 198, 232, 60, width=1)) for _ in range(8)],
+                    curve=p.plot(pen=pg.mkPen(CORN, width=2.2)),
                     smax=p.plot(pen=pg.mkPen(REDL, width=1.1, style=QtCore.Qt.DashLine)),
-                    smax_txt=pg.TextItem("", color=REDL, anchor=(0.5, 1.2)),
-                    kph=p.plot(pen=None, symbol="o", symbolBrush=KPH, symbolSize=7, symbolPen=pg.mkPen("w", width=1)),
-                    kph1=p.plot(pen=None, symbol="o", symbolBrush=REDL, symbolSize=12, symbolPen=pg.mkPen("w", width=2)),
-                    pill=pg.TextItem(f"Bearing {brg}", color="w", anchor=(0, 0), fill=pg.mkBrush(NAVY)))
-                p.addItem(it["smax_txt"]); p.addItem(it["pill"])
+                    smax_txt=pg.TextItem("", color=REDL, anchor=(0, 1)),
+                    kph=p.plot(pen=None, symbol="o", symbolBrush=None, symbolSize=9,
+                               symbolPen=pg.mkPen("#f8fafc", width=1.2)),
+                    kph1=p.plot(pen=None, symbol="o", symbolBrush=None, symbolSize=14,
+                                symbolPen=pg.mkPen("#f8fafc", width=2.4)),
+                    pill=pg.TextItem(f"Cojinete {brg}", color="w", anchor=(0, 0), fill=pg.mkBrush(NAVY)),
+                    info=pg.TextItem("", color="#cfe0f2", anchor=(1, 0)))
+                for _k in ("lbl_y", "lbl_x", "lbl_tdc", "lbl_scale", "lbl_rot", "smax_txt", "pill", "info"):
+                    p.addItem(it[_k])
                 orb_items.append(it)
             an_tabs.addTab(orb_w, "Orbit")
 
@@ -4039,7 +4171,8 @@ def main() -> int:
                       "Shaft Centerline": "Shaft Centerline", "Bode": "Bode", "Polar": "Polar",
                       "Waterfall": "Waterfall", "Cascade": "Cascada", "Diagnostics": "Diagnóstico"}
         # Orden del rail = MISMO que el rail de Live (estable → transientes → diagnóstico).
-        _AN_ORDER = ["Monitoring", "Tabular", "Trends", "Waveform", "Spectrum", "FullSpectrum",
+        # "Tabular" ya no va: duplicaba la tabla de Monitoreo (que es la completa).
+        _AN_ORDER = ["Monitoring", "Trends", "Waveform", "Spectrum", "FullSpectrum",
                      "Orbit", "Deflection", "Shaft Centerline", "Bode", "Polar", "Waterfall",
                      "Cascade", "Diagnostics"]
         _an_idx = []            # fila del rail -> índice en an_tabs (en el orden de Live)
@@ -4284,26 +4417,25 @@ def main() -> int:
             lbl_rpm.setText((f"RPM: {rpm:.0f}" + (" (revisión)" if _rp is not None else ""))
                             if rpm else ("RPM: — (revisión)" if _rp is not None else "RPM: —"))
             f1 = (rpm / 60.0) if rpm else None
-            # --- Acumular Tendencias (overall por cojinete) ~cada 2 s, SIEMPRE (no solo
-            #     con la vista abierta) para que el histórico exista al abrirla. ---
+            # --- Acumular Tendencias POR CANAL (Direct, 1X, fase, 2X, gap, rpm) ~cada 2 s,
+            #     SIEMPRE (no solo con la vista abierta). Sin el arranque (pico falso). ---
             rec_state["tr_n"] = rec_state.get("tr_n", 0) + 1
-            if rec_state["tr_n"] % 22 == 0:
+            if rec_state["tr_n"] % 22 == 0 and _rp is None:
                 import time as _time
-                _bov = {}
-                for (_i2, _c2) in vib[:8]:
-                    _eu = snap[_i2] * 1000.0 / (_c2.sensitivity_mv_per_eu or 1.0)
-                    _eu0 = _eu - _eu.mean()
-                    _ov = (float(_eu0.max() - _eu0.min()) if _ckind(_c2) == "prox"
-                           else float(np.sqrt(np.mean(_eu0 ** 2))))
-                    _bn = _bearing_no(_c2.name) or 1
-                    _bov[_bn] = max(_bov.get(_bn, 0.0), _ov)
-                trend_buf["t"].append(_time.time())
-                for _bn, _ov in _bov.items():
-                    trend_buf["v"].setdefault(_bn, []).append(_ov)
-                if len(trend_buf["t"]) > 4000:
-                    trend_buf["t"] = trend_buf["t"][-4000:]
-                    for _bn in trend_buf["v"]:
-                        trend_buf["v"][_bn] = trend_buf["v"][_bn][-4000:]
+                _pc = {}
+                _kpt = snap[kph_glob] if kph_glob is not None else None
+                for (_i2, _c2) in vib[:12]:
+                    try:
+                        _eu = snap[_i2] * 1000.0 / (_c2.sensitivity_mv_per_eu or 1.0)
+                        _ov2, _a12, _p12, _a22, _p22 = _amp3(_eu - _eu.mean(), fs, f1, _ckind(_c2), kph0=_kpt,
+                                                             runout=_ro_for(_c2.name), band=_band_for(_c2))
+                        _pc[_c2.name] = {"direct": _ov2, "a1": _a12 if f1 else float("nan"),
+                                         "p1": float(int(round(_p12)) % 360) if f1 else float("nan"),
+                                         "a2": _a22 if f1 else float("nan"),
+                                         "gap": float(snap[_i2].mean()), "rpm": float(rpm or 0.0)}
+                    except Exception:  # noqa: BLE001
+                        pass
+                trend_tb.add(_time.time(), _pc)
             # Monitoreo en línea (Fase 2): publica lecturas ~cada 5 s, corra cual corra la pestaña
             if _rp is None and rec_state.get("online") and act_stop.isEnabled():
                 rec_state["pub_n"] = rec_state.get("pub_n", 0) + 1
@@ -4367,9 +4499,19 @@ def main() -> int:
                         if s.size > 160:
                             s = s[np.linspace(0, s.size - 1, 160).astype(int)]
                         pk = float(np.max(np.abs(s))) or 1.0
-                        _chs.append({"name": c.name, "sub": SENSOR_LABELS.get(_ckind(c), ""),
+                        _chs.append({"name": _dn(c.name), "sub": SENSOR_LABELS.get(_ckind(c), ""),
                                      "cls": cls, "val": f"{ov:.3g}", "unit": c.units,
-                                     "samples": [round(float(v / pk), 3) for v in s]})
+                                     "samples": [round(float(v / pk), 3) for v in s],
+                                     # tarjeta del punto (Live): valores + mini tendencia
+                                     "bn": _bearing_no(c.name) or 0, "kind": _ckind(c),
+                                     "direct": round(float(ov), 4),
+                                     "a1": round(float(a1), 4) if f1 else None,
+                                     "p1": int(round(float(p1))) % 360 if f1 else None,
+                                     "a2": round(float(a2), 4) if f1 else None,
+                                     "gap": round(float(snap[i].mean()), 3),
+                                     "alarm": float(al or 0), "danger": float(dg or 0),
+                                     "spark": [round(v, 4) for v in trend_tb.last(c.name, "direct", 180)
+                                               if v == v]})
                         _bn = _bearing_no(c.name) or 1
                         g = _bagg.setdefault(_bn, {"sev": 0, "amp": -1.0, "unit": c.units})
                         g["sev"] = max(g["sev"], sev)
@@ -4447,8 +4589,8 @@ def main() -> int:
                     _ag["gap"] = gapv
                     if a1 >= _ag["amp"]:
                         _ag["amp"] = a1; _ag["ph"] = p1; _ag["unit"] = c.units
-                    _ph = (lambda v: f"{v:.0f}°") if f1 else (lambda v: "—")  # sin giro → sin fase
-                    vals = [c.name, f"{gapv:.2f} V", f"{ov:.3g} {c.units}",
+                    _ph = (lambda v: f"{int(round(v)) % 360}°") if f1 else (lambda v: "—")  # sin giro → sin fase
+                    vals = [_dn(c.name), f"{gapv:.2f} V", f"{ov:.3g} {c.units}",
                             f"{a1:.3g}" if f1 else "—", _ph(p1),
                             f"{a2:.3g}" if f1 else "—", _ph(p2),
                             f"{al:g}", f"{dg:g}", estado]
@@ -4475,7 +4617,7 @@ def main() -> int:
                     if not _ag:
                         continue
                     _z, _bgc, _fgc, _brc = _ZC[_ag["sev"]]
-                    _cd["v1"].setText(f"1X  {_ag['amp']:.3g} {_ag['unit']} ∠ {_ag['ph']:.0f}°"
+                    _cd["v1"].setText(f"1X  {_ag['amp']:.3g} {_ag['unit']} ∠ {int(round(_ag['ph'])) % 360}°"
                                       if f1 else f"1X  {_ag['amp']:.3g} {_ag['unit']} ∠ —")
                     _cd["v2"].setText(f"Gap  {_ag['gap']:.2f} V")
                     _cd["zone"].setText(_z)
@@ -4508,35 +4650,43 @@ def main() -> int:
                                        "monospace;font-size:11px;font-weight:700;")
             elif cur == "Waveform":
                 fi = onda_focus["i"]
-                nshow = min(snap.shape[1], int(0.6 * fs))          # 600 ms (estándar)
-                tms = np.arange(nshow) / fs * 1000.0
-                # Pulsos del keyphasor en la MISMA ventana → marcador de fase por onda
+                _wmode = cb_wfilt.currentText()
+                _revs = int(cb_wrevs.currentText() or 4)
+                # Pulsos del keyphasor → la ventana ARRANCA en la referencia (Bently)
                 _kpul = None
                 if kph_glob is not None and f1:
                     try:
                         from core.remote_monitoring.keyphasor import detect_keyphasor as _dk
-                        _kpul = _dk(snap[kph_glob, -nshow:], fs).pulse_sample_indices
+                        _kpul = _dk(snap[kph_glob], fs).pulse_sample_indices
                     except Exception:  # noqa: BLE001
                         _kpul = None
+                _wa, _wb2 = FV.wave_window(snap.shape[1], fs, f1, revs=_revs, pulses=_kpul)
+                tms = (np.arange(_wb2 - _wa) / fs) * 1000.0
                 for idx, ((i, c), curve) in enumerate(zip(vib, wave_curves)):
                     if fi is not None and idx != fi:
                         continue                                   # foco: solo la elegida
-                    eu = snap[i, -nshow:] * 1000.0 / (c.sensitivity_mv_per_eu or 1.0)
-                    eu0 = eu - eu.mean()
-                    curve.setData(tms, eu0)
+                    eu = snap[i] * 1000.0 / (c.sensitivity_mv_per_eu or 1.0)
+                    yf = FV.apply_filter(eu, fs, f1, _wmode, _band_for(c))[_wa:_wb2]
+                    curve.setData(tms, yf)
                     if _kpul is not None and len(_kpul):
-                        pk = _kpul[_kpul < nshow]
-                        wave_kph[idx].setData(tms[pk], eu0[pk])    # punto en la onda en cada pulso
+                        pk = np.asarray([p - _wa for p in _kpul if _wa <= p < _wb2], int)
+                        wave_kph[idx].setData(tms[pk], yf[pk]) if len(pk) else wave_kph[idx].setData([], [])
                     else:
                         wave_kph[idx].setData([], [])
-                    # pp/rms en la MISMA banda de medición que el Direct de la tabla
-                    # (si no, el waveform mostraba el crudo con grass y 'no cambiaba').
-                    _wb = _band_filter(eu0, fs, *_band_for(c))
-                    pp = float(_wb.max() - _wb.min()); rms = float(np.sqrt(np.mean(_wb ** 2)))
-                    cf = (float(np.max(np.abs(_wb))) / rms) if rms > 1e-9 else 0.0
-                    wave_stats[idx].setText(f"pp  {pp:.2f} {c.units}\nrms {rms:.2f}\nCF  {cf:.2f}")
-                    wave_stats[idx].setPos(tms[-1], eu0.max())
-                    wave_pills[idx].setPos(tms[0], eu0.max())
+                    # pp / 1X en la convención del sensor, sobre lo que se ve
+                    pp = float(yf.max() - yf.min()) if yf.size else 0.0
+                    rms = float(np.sqrt(np.mean(yf ** 2))) if yf.size else 0.0
+                    _u = (c.units or "").split()[0]
+                    _ov, _a1, _p1, _a2, _p2 = _amp3(eu - eu.mean(), fs, f1, _ckind(c),
+                                                    kph0=(snap[kph_glob] if kph_glob is not None else None),
+                                                    runout=_ro_for(c.name), band=_band_for(c))
+                    _1x = (f"1X {_a1:.2f} ∠{int(round(_p1)) % 360}°" if f1 else "1X —")
+                    wave_stats[idx].setText(f"{_wmode}  {pp:.2f} {_u} pp  ·  rms {rms:.2f}\n{_1x}")
+                    if yf.size:
+                        _ym = float(np.max(np.abs(yf))) or 1.0
+                        wave_plots[idx].setYRange(-_ym * 1.25, _ym * 1.25, padding=0)
+                        wave_stats[idx].setPos(float(tms[-1]), _ym * 1.22)
+                        wave_pills[idx].setPos(float(tms[0]), _ym * 1.22)
                 if len(tms):
                     wave_plots[0].setXRange(0.0, float(tms[-1]), padding=0)  # X desde 0, todas alineadas
                 # Espectro: SOLO cuando hay una onda enfocada (doble clic). En la grilla no.
@@ -4546,7 +4696,8 @@ def main() -> int:
                     sig0 = sig - sig.mean()
                     fr, mag = _spectrum(sig0, fs)
                     kind_s = _ckind(csel)
-                    fmax_hz = 1000.0 if kind_s in ("prox", "vel") else min(0.4 * fs, 10000.0)
+                    fmax_hz = FV.span_hz(cb_spec_span.currentText(), f1, fs,
+                                         cfg_fmax=_band_for(csel)[1])     # mismo span que Espectro
                     fmax_hz = min(fmax_hz, float(fr[-1]))
                     keep = fr <= fmax_hz
                     kconv = 2.0 if kind_s == "prox" else (1.0 / np.sqrt(2.0))
@@ -4579,44 +4730,94 @@ def main() -> int:
                         spec_info.setText("")
             elif orb_ok and cur == "Orbit":
                 fk = orb_focus["k"]
-                # Pulsos del keyphasor sobre la ventana → órbita PROMEDIADA síncrona
-                # (lazo limpio, igual a la web) en vez del spaghetti crudo.
+                _omode = cb_ofilt.currentText()
+                _onrev = int(cb_orevs.currentText() or 4)
                 _opul = None
                 if kph_glob is not None:
                     from core.remote_monitoring.keyphasor import detect_keyphasor as _dk2
                     _opul = _dk2(snap[kph_glob], fs).pulse_sample_indices
+                _cw = (cb_rot.currentText() == "CW")
                 for idx, it in enumerate(orb_items):
                     if fk is not None and idx != fk:
                         continue
                     yc, xc = it["yc"], it["xc"]
-                    Yf = snap[it["yi"]] * 1000.0 / (yc.sensitivity_mv_per_eu or 1.0)
-                    Xf = snap[it["xi"]] * 1000.0 / (xc.sensitivity_mv_per_eu or 1.0)
-                    avg = _orbit_sync_avg(Xf, Yf, _opul)
-                    if avg is not None:
-                        X, Y = avg; synced = True
+                    Yr = snap[it["yi"]] * 1000.0 / (yc.sensitivity_mv_per_eu or 1.0)
+                    Xr = snap[it["xi"]] * 1000.0 / (xc.sensitivity_mv_per_eu or 1.0)
+                    if _omode.startswith("1X"):
+                        Xf = FV.order_filter(Xr, fs, f1, 1.0); Yf = FV.order_filter(Yr, fs, f1, 1.0)
+                    elif _omode.startswith("2X"):
+                        Xf = FV.order_filter(Xr, fs, f1, 2.0); Yf = FV.order_filter(Yr, fs, f1, 2.0)
+                    elif _omode.startswith("Direct"):
+                        Xf = FV.apply_filter(Xr, fs, f1, "Direct", _band_for(xc))
+                        Yf = FV.apply_filter(Yr, fs, f1, "Direct", _band_for(yc))
                     else:
-                        nrev = min(snap.shape[1], int((4 * fs / max(rpm, 1)) * 60) if rpm else int(0.4 * fs))
-                        X = Xf[-nrev:]; Y = Yf[-nrev:]; synced = False
-                    X = X - X.mean(); Y = Y - Y.mean()
-                    # orientar al marco físico: proyectar cada sonda a su ángulo (desde TDC)
-                    px = X * _mo.sin(it["aX"]) + Y * _mo.sin(it["aY"])
-                    py = X * _mo.cos(it["aX"]) + Y * _mo.cos(it["aY"])
+                        Xf = Xr - Xr.mean(); Yf = Yr - Yr.mean()
+
+                    def _proj(X, Y):
+                        return (X * _mo.sin(it["aX"]) + Y * _mo.sin(it["aY"]),
+                                X * _mo.cos(it["aX"]) + Y * _mo.cos(it["aY"]))
+                    segs = FV.split_revs(Xf, _opul, max_revs=_onrev)
+                    # traza principal: Direct = vuelta PROMEDIO; filtros = la última vuelta
+                    if _omode.startswith("Direct"):
+                        avg = _orbit_sync_avg(Xf, Yf, _opul)
+                        if avg is not None:
+                            px, py = _proj(avg[0] - avg[0].mean(), avg[1] - avg[1].mean())
+                        else:
+                            m = int(min(Xf.size, (fs / f1) if f1 else 0.1 * fs))
+                            px, py = _proj(Xf[-m:], Yf[-m:])
+                    elif segs:
+                        a0, b0 = segs[-1]
+                        px, py = _proj(Xf[a0:b0 + 1], Yf[a0:b0 + 1])
+                    else:
+                        m = int(min(Xf.size, (fs / f1) if f1 else 0.1 * fs))
+                        px, py = _proj(Xf[-m:], Yf[-m:])
                     it["curve"].setData(px, py)
+                    # vueltas individuales tenues (muestra la repetibilidad)
+                    gx = []; gy = []
+                    for gi, gh in enumerate(it["ghosts"]):
+                        if gi < len(segs) and _onrev > 1:
+                            a0, b0 = segs[gi]
+                            qx, qy = _proj(Xf[a0:b0 + 1], Yf[a0:b0 + 1])
+                            gh.setData(qx, qy); gx.append(qx[0]); gy.append(qy[0])
+                        else:
+                            gh.setData([], [])
+                    it["kph"].setData(gx, gy)
+                    it["kph1"].setData(px[:1], py[:1])           # keyphasor de la traza principal
+                    rad = np.hypot(px, py) if len(px) else np.zeros(1)
+                    R = FV.nice_radius(float(rad.max()) * 1.1 if rad.size else 1.0)
+                    _th = np.linspace(0, 2 * np.pi, 121)
+                    for ri, rg in enumerate(it["rings"]):
+                        rr = R * (ri + 1) / 4.0
+                        rg.setData(rr * np.sin(_th), rr * np.cos(_th))
+                    for _key, _ang in (("ax_y", it["aY"]), ("ax_x", it["aX"])):
+                        it[_key].setData([-R * _mo.sin(_ang), R * _mo.sin(_ang)],
+                                         [-R * _mo.cos(_ang), R * _mo.cos(_ang)])
+                    it["ax_v"].setData([0, 0], [-R, R])
+                    it["lbl_y"].setPos(R * 1.02 * _mo.sin(it["aY"]), R * 1.02 * _mo.cos(it["aY"]) + R * 0.06)
+                    it["lbl_x"].setPos(R * 1.02 * _mo.sin(it["aX"]), R * 1.02 * _mo.cos(it["aX"]) + R * 0.06)
+                    it["lbl_tdc"].setPos(0, R * 1.14)
+                    _u = (xc.units or "").split()[0]
+                    it["lbl_scale"].setText(f"anillo exterior = {R:g} {_u} (0-pk)")
+                    it["lbl_scale"].setPos(-R * 1.15, -R * 1.02)
+                    # flecha del sentido de giro sobre el anillo (arco de 50°)
+                    _a0, _a1 = (np.radians(60), np.radians(110)) if _cw else (np.radians(-60), np.radians(-110))
+                    _arc = np.linspace(_a0, _a1, 30)
+                    it["rot"].setData(R * 1.08 * np.sin(_arc), R * 1.08 * np.cos(_arc))
+                    it["rot_head"].setData([R * 1.08 * np.sin(_arc[-1])], [R * 1.08 * np.cos(_arc[-1])])
+                    it["lbl_rot"].setText("giro " + ("CW" if _cw else "CCW"))
+                    it["lbl_rot"].setPos(R * 1.12 * np.sin(_a1) * (1 if _cw else 1), R * 1.12 * np.cos(_a1))
                     if len(px):
-                        rad = np.hypot(px, py); j = int(np.argmax(rad))
+                        j = int(np.argmax(rad))
                         it["smax"].setData([0, px[j]], [0, py[j]])
-                        it["smax_txt"].setText(f"Smax {rad[j]:.2f} {xc.units}")
+                        it["smax_txt"].setText(f"Smax {rad[j]:.2f} {_u}")
                         it["smax_txt"].setPos(px[j], py[j])
-                        it["pill"].setPos(float(px.min()), float(py.max()))
-                    if synced and len(px):
-                        it["kph"].setData([px[0]], [py[0]])      # keyphasor = inicio del lazo (ref)
-                        it["kph1"].setData([px[0]], [py[0]])
-                    elif f1 and len(px):
-                        spr = max(1, int(fs / f1))
-                        it["kph"].setData(px[::spr], py[::spr])
-                        it["kph1"].setData(px[:1], py[:1])       # 1er pulso = referencia (rojo grande)
-                    else:
-                        it["kph"].setData([], []); it["kph1"].setData([], [])
+                    _ppx = float(Xf.max() - Xf.min()); _ppy = float(Yf.max() - Yf.min())
+                    it["info"].setText(f"{_omode}\n{_dn(yc.name)} {_ppy:.2f} {_u} pp\n"
+                                       f"{_dn(xc.name)} {_ppx:.2f} {_u} pp\n{(rpm or 0):.0f} rpm")
+                    it["info"].setPos(R * 1.2, R * 1.2)
+                    it["pill"].setPos(-R * 1.2, R * 1.2)
+                    it["p"].setXRange(-R * 1.3, R * 1.3, padding=0)
+                    it["p"].setYRange(-R * 1.3, R * 1.3, padding=0)
             elif cur == "Bode":
                 _nts = len(tc.samples)
                 lbl_bode_hint.setVisible(_nts < 2)
@@ -4728,33 +4929,84 @@ def main() -> int:
                         for cv, i in zip(cl["curves"], idx):
                             cv.setData(fr, rr[i] + mat[i] * sc)
             elif cur == "Trends":
-                if trend_buf["t"]:
-                    _t0 = trend_buf["t"][0]
-                    _xs = [_tt - _t0 for _tt in trend_buf["t"]]
-                    for _bn in sorted(trend_buf["v"]):
-                        _vv = trend_buf["v"][_bn]
-                        _cv = trend_curves.get(_bn)
-                        if _cv is None:
-                            _cv = p_trend.plot(pen=pg.mkPen(pg.intColor(_bn, hues=8), width=2),
-                                               name=f"Brg {_bn}")
-                            trend_curves[_bn] = _cv
-                        _n = min(len(_vv), len(_xs))
-                        _cv.setData(_xs[-_n:], _vv[-_n:])
+                import time as _time
+                _key = cb_tvar.currentData()
+                _win = {"5 min": 300, "30 min": 1800, "2 h": 7200}.get(cb_twin.currentText())
+                _now = _time.time()
+                _sel_names = []
+                for _r in range(lst_tch.count()):
+                    _itm = lst_tch.item(_r)
+                    _nm = _itm.data(QtCore.Qt.UserRole)
+                    _cv = trend_curves.get(_nm)
+                    if _cv is None:
+                        _pal = ["#34c6e8", "#a78bfa", "#27c08a", "#60a5fa", "#f472b6", "#a3e635",
+                                "#2dd4bf", "#c084fc", "#fbbf24", "#38bdf8"]      # sin rojo (= Danger)
+                        _col = _pal[_r % len(_pal)]
+                        _cv = p_trend.plot(pen=pg.mkPen(_col, width=2), name=_dn(_nm))
+                        trend_curves[_nm] = _cv
+                    if _itm.checkState() != QtCore.Qt.Checked:
+                        _cv.setData([], []); continue
+                    _sel_names.append(_nm)
+                    _tt, _yy = trend_tb.series(_nm, _key)
+                    if _win and _tt.size:
+                        _m = _tt >= _now - _win
+                        _tt, _yy = _tt[_m], _yy[_m]
+                    _cv.setData(_tt, _yy, connect="finite")
+                _units = {"p1": "°", "gap": "V", "rpm": "rpm"}.get(_key)
+                _c0 = next((c for (_i, c) in vib if c.name in _sel_names), None)
+                p_trend.setLabel("left", f"{cb_tvar.currentText()} ({_units or ((_c0.units or '') if _c0 else '')})")
+                # Alert / Danger: solo para amplitudes y si los canales elegidos comparten límites
+                _show_lim = chk_tlim.isChecked() and _key in ("direct", "a1", "a2") and _c0 is not None
+                if _show_lim:
+                    _lims = {_alarm_for(c) for (_i, c) in vib if c.name in _sel_names}
+                    _show_lim = len(_lims) == 1
+                if _show_lim:
+                    _al, _dg = _alarm_for(_c0)
+                    trend_lim["al"].setValue(_al); trend_lim["dg"].setValue(_dg)
+                    trend_lim["al"].setVisible(_al > 0); trend_lim["dg"].setVisible(_dg > 0)
+                else:
+                    trend_lim["al"].setVisible(False); trend_lim["dg"].setVisible(False)
             elif cur == "Spectrum":
                 _si2 = cb_spec_ch.currentIndex()
                 if 0 <= _si2 < len(vib):
                     _sel2, _csel2 = vib[_si2]
                     _sig2 = snap[_sel2] * 1000.0 / (_csel2.sensitivity_mv_per_eu or 1.0)
-                    _sig2 = _sig2 - _sig2.mean()
-                    _fr2, _mag2 = _spectrum(_sig2, fs)
-                    _keep2 = _fr2 <= (fs / 2.56)
-                    spec_curve2.setData(_fr2[_keep2] * 60.0, _mag2[_keep2])
-                    if f1:
-                        for _ko, _oln in enumerate(_spec_ord, start=1):
-                            _oln.setValue(f1 * _ko * 60.0); _oln.show()
-                    else:
-                        for _oln in _spec_ord:
-                            _oln.hide()
+                    _fr2, _mag2 = FV.spectrum(_sig2, fs)
+                    _k2 = 2.0 if _ckind(_csel2) == "prox" else (1.0 / np.sqrt(2.0))   # pp / rms
+                    _bmax = _band_for(_csel2)[1]
+                    _fmx = FV.span_hz(cb_spec_span.currentText(), f1, fs, cfg_fmax=_bmax)
+                    _keep2 = _fr2 <= _fmx
+                    _unit = cb_spec_unit.currentText()
+                    _xs = (_fr2 * 60.0 if _unit == "CPM" else (_fr2 / f1 if (_unit == "Órdenes" and f1)
+                                                                 else _fr2))
+                    _xmax = (_fmx * 60.0 if _unit == "CPM" else (_fmx / f1 if (_unit == "Órdenes" and f1)
+                                                                  else _fmx))
+                    _yy = _mag2 * _k2
+                    spec_curve2.setData(_xs[_keep2], _yy[_keep2])
+                    _ymx = float(_yy[_keep2].max()) if _keep2.any() else 1.0
+                    p_spec2.setXRange(0, _xmax, padding=0)                # eje desde 0
+                    p_spec2.setYRange(0, _ymx * 1.28 + 1e-9, padding=0)
+                    _uu = (_csel2.units or "")
+                    p_spec2.setLabel("left", f"Amplitud ({_uu})")
+                    p_spec2.setLabel("bottom", {"CPM": "Frecuencia (CPM)", "Hz": "Frecuencia (Hz)"}.get(
+                        _unit, "Órdenes de la velocidad (X)"))
+                    _amps = FV.order_amps(_fr2, _mag2, f1, n=10, k=_k2)
+                    for _ko, (_oln, _olb) in enumerate(_spec_ord, start=1):
+                        _fo = (_ko * f1) if f1 else None
+                        if _fo and _fo <= _fmx:
+                            _xo = _fo * 60.0 if _unit == "CPM" else (_ko if _unit == "Órdenes" else _fo)
+                            _oln.setValue(_xo); _oln.show()
+                            _olb.setPos(_xo, _ymx * 1.25); _olb.show()
+                        else:
+                            _oln.hide(); _olb.hide()
+                    for _r, (_o, _amp) in enumerate(_amps or [(o, 0.0) for o in range(1, 11)]):
+                        tbl_ord.setItem(_r, 0, QtWidgets.QTableWidgetItem(f"{_o}X"))
+                        tbl_ord.setItem(_r, 1, QtWidgets.QTableWidgetItem(
+                            f"{_amp:.3f} {_uu}" if f1 else "—"))
+                    _df = fs / max(1, _sig2.size)
+                    lbl_spec_info.setText(
+                        f"  {_dn(_csel2.name)} · {(rpm or 0):.0f} rpm · span 0–{_fmx:.0f} Hz "
+                        f"({_fmx * 60:.0f} CPM) · Δf {_df:.2f} Hz · {_uu}")
             elif cur == "Tabular":
                 try:
                     for _r3, (_ti, _tc) in enumerate(vib):
@@ -5131,6 +5383,10 @@ def main() -> int:
                 agent.on_block = None
                 rec_state["session"] = None; rec_state["saved"] = True; rec_state["pub_n"] = 0
                 act_start.setEnabled(False); act_stop.setEnabled(True)
+                try:
+                    import time as _tm0; trend_tb.start(_tm0.time())
+                except Exception:  # noqa: BLE001
+                    pass
                 _set_step("Adquirir")
                 hdr_status.setText("● Online"); hdr_status.setStyleSheet(
                     "color:#8fc3ef; background:#122a44; border:1px solid #2a4a6c;"
@@ -5143,8 +5399,11 @@ def main() -> int:
             # Nombre del run por defecto = TAG de la máquina + fecha/hora → la data queda en
             # Data/<tag>/<tag>_<fecha_hora>/.
             default = f"{_rec_folder()}_{_t.strftime('%Y%m%d_%H%M%S')}"
-            tag, ok = QtWidgets.QInputDialog.getText(
-                win, "Start run", "Run name / sequence number:", text=default)
+            if os.environ.get("WM_DEV_START"):          # banco de pruebas: sin diálogo
+                tag, ok = default, True
+            else:
+                tag, ok = QtWidgets.QInputDialog.getText(
+                    win, "Start run", "Run name / sequence number:", text=default)
             if not ok:
                 return
             try:
@@ -5164,6 +5423,10 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 rec_state["session"] = None
             act_start.setEnabled(False); act_stop.setEnabled(True)
+            try:
+                import time as _tm1; trend_tb.start(_tm1.time())
+            except Exception:  # noqa: BLE001
+                pass
             _set_step("Adquirir")
             hdr_status.setText("● Live"); hdr_status.setStyleSheet(
                 "color:#7ff0bd; background:#123a2a; border:1px solid #1f6b47;"
@@ -5730,6 +5993,14 @@ def main() -> int:
                     brg.setdefault(n, []).append(lab)
             # Y antes que X (convención Bently)
             _ord = lambda l: (0 if "Y" in l[1:3] else 1 if "X" in l[1:3] else 2, l)  # noqa: E731
+            if not chans:          # máquina abierta desde archivo: los canales del agente
+                for (_i, _c) in vib:
+                    _n = _bearing_no(_c.name) or 0
+                    lanes.append(_dn(_c.name))
+                    if _n > 0:
+                        brg.setdefault(_n, []).append(_dn(_c.name))
+                if not m.get("name"):
+                    m = {"name": args.machine or "", "rpm_nominal": 0}
             bearings = [{"name": f"Cojinete {n}", "sub": "/".join(sorted(v, key=_ord))}
                         for n, v in sorted(brg.items())]
             machines = [{"name": mm.get("name") or "", "bearings": int(mm.get("bearings") or 0)}
