@@ -215,6 +215,16 @@ if src.startswith("Histórico"):
     with st.spinner("Cargando captura del histórico…"):
         rec = _rec_history(lsel, tuple(keys))
 elif src.startswith("Capturas de campo"):
+    # Retención del disco del servidor: las capturas descargadas se borran a los N días.
+    if not SS.get("_fc_retention_done"):
+        SS["_fc_retention_done"] = True
+        try:
+            import os as _os
+            from core.remote_monitoring.recorder import purge_old_recordings
+            # solo en el servidor (WM_PERSIST_DIR): ahí lo local es caché de la nube
+            purge_old_recordings(any_recording=bool(_os.environ.get("WM_PERSIST_DIR")))
+        except Exception:  # noqa: BLE001
+            pass
     _fcaps = [r for r in (_field_caps() or []) if (r.get("duration_s") or 0) > 0]
     if not _fcaps:
         st.info("Aún no hay capturas del maletín en la nube. En la app de campo: "
@@ -1451,7 +1461,9 @@ def _sweep_controls(sw, key):
                                        "Velocidad carcasa (acel/vel)"],
                           key=f"{_sk}_m")
         mtype = "casing_velocity" if mt.startswith("Velocidad") else "shaft_displacement"
-        unit = "mm/s rms" if mtype == "casing_velocity" else "µm pp"
+        # Unidad = la del barrido (como se midió: mil pp en el maletín, µm pp en System1)
+        unit = ("mm/s rms" if mtype == "casing_velocity"
+                else (sw.unit if ("mil" in (sw.unit or "") or "µm" in (sw.unit or "")) else "µm pp"))
         # Bently 5-5: el Bode de desplazamiento SIN compensar "miente" (el runout
         # distorsiona y oculta la vibración dinámica). Por eso para proximidad la
         # compensación de giro lento viene ACTIVADA por defecto.

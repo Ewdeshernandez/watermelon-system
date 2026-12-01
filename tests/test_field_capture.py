@@ -35,7 +35,7 @@ def test_field_capture_becomes_rotordynamics_record(tmp_path, monkeypatch):
     r = FC.build(d)
     assert [c.label for c in r.channels] == ["1YD", "1XD"]          # Y antes que X
     c = r.channels[0]
-    assert c.spr == 128 and c.unit == "µm pp" and abs(c.rpm - 3600) < 80   # 32 vueltas promediadas en rampa
+    assert c.spr == 128 and c.unit == "mil pp" and abs(c.rpm - 3600) < 80   # 32 vueltas promediadas en rampa
     assert len(r.bearings) == 1 and r.bearings[0].name == "1YD/1XD"
     sw = {s.label: s for s in r.sweeps}["1YD 1X"]
     k = int(np.argmax(sw.amp))

@@ -108,8 +108,8 @@ def _scale(meta: dict) -> Tuple[float, str]:
     """V → unidad de ingeniería. Proximidad: sensibilidad en mV/mil → mil."""
     sens = float(meta.get("sensitivity_mv_per_eu") or 0.0) or 1.0
     u = (meta.get("units") or "").strip()
-    if "mil" in u.lower():                     # la web trabaja en µm (ISO 7919 / API 670)
-        return 1000.0 / sens * 25.4, "µm pp"
+    if "mil" in u.lower():                     # como se midió (sonda en mV/mil)
+        return 1000.0 / sens, "mil pp"
     if "µm" in u or "um" in u.lower():
         return 1000.0 / sens, "µm pp"
     return 1000.0 / sens, u or "V"
