@@ -1,0 +1,247 @@
+"""
+core/analysis/field_capture.py
+==============================
+
+Capturas del módulo de campo (Watermelon Rotordynamics, NI 9229/9234) → el MISMO
+modelo de análisis que usa la página Rotodinámica (AnalysisRecord), para que la
+data del maletín se analice donde se analiza todo lo demás.
+
+La captura de campo es asíncrona (fs fija, ej. 16 667 Hz). Las vistas de
+Rotodinámica esperan onda SINCRÓNICA tipo System1 (N muestras por vuelta que
+arrancan en el keyphasor). Aquí se remuestrea vuelta a vuelta con los pulsos del
+keyphasor (order tracking) → onda, espectro, órbita, tabular, etc. funcionan igual.
+Además se arma el barrido 1X vs rpm de TODA la corrida (Bode / Polar) y la
+tendencia Direct / 1X vs tiempo.
+
+Numpy puro, sin Streamlit.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+from core.analysis.model import AnalysisRecord, Bearing, Channel, Sweep, Trend, _bearing_axis
+
+
+# ---------------------------------------------------------------------------
+# Carga y keyphasor
+# ---------------------------------------------------------------------------
+
+
+def _is_kph(meta: dict) -> bool:
+    n = (meta.get("name") or "").upper()
+    u = (meta.get("units") or "").lower()
+    return n.startswith("KPH") or "keyphasor" in n.lower() or "pulse" in u
+
+
+def disp_name(name: str) -> str:
+    return (name or "").replace("_", "").strip()
+
+
+def load(rec_dir: str) -> Tuple[dict, np.ndarray, float]:
+    """(manifest, data (canales, muestras) en V, fs real)."""
+    from core.remote_monitoring.recorder import load_recording
+    man, X = load_recording(rec_dir)
+    fs = float(man.get("sample_rate_hz") or man.get("fs") or 0.0)
+    return man, np.asarray(X, float), fs
+
+
+def pulses(kph: np.ndarray, fs: float, min_rpm: float = 30.0, max_rpm: float = 60000.0) -> np.ndarray:
+    """Pulsos del keyphasor en TODA la corrida (incluye arranque/parada, donde el
+    periodo cambia mucho). Schmitt sobre la desviación al gap + tiempo muerto de
+    media vuelta respecto al intervalo anterior. Índices de muestra (flanco)."""
+    k = np.asarray(kph, float)
+    if k.size < 16:
+        return np.zeros(0, int)
+    base = float(np.median(k))
+    dev = np.abs(k - base)
+    peak = float(np.percentile(dev, 99.9))
+    if peak <= 1e-6 or peak / (float(np.median(dev)) + 1e-9) < 4.0:
+        return np.zeros(0, int)
+    hi = dev > 0.5 * peak
+    lo = dev < 0.25 * peak
+    forced = np.flatnonzero(hi | lo)
+    if forced.size == 0:
+        return np.zeros(0, int)
+    pos = np.searchsorted(forced, np.arange(k.size), side="right") - 1
+    pos[pos < 0] = 0
+    act = hi[forced][pos]
+    act[:forced[0]] = False
+    rise = np.flatnonzero((~act[:-1]) & act[1:]) + 1
+    if rise.size < 2:
+        return rise.astype(int)
+    min_gap, max_gap = fs * 60.0 / max_rpm, fs * 60.0 / min_rpm
+    kept = [int(rise[0])]
+    last = None
+    for r in rise[1:]:
+        g = r - kept[-1]
+        if g < min_gap or (last is not None and g < 0.5 * last):
+            continue
+        if g > max_gap:                 # máquina parada entre medio: reinicia la cadena
+            kept.append(int(r)); last = None
+            continue
+        kept.append(int(r)); last = g
+    return np.asarray(kept, int)
+
+
+def _rev_table(p: np.ndarray, fs: float, max_gap_s: float = 2.0):
+    """Vueltas válidas (a, b, rpm) — descarta huecos (máquina detenida)."""
+    if p.size < 2:
+        return np.zeros((0, 2), int), np.zeros(0)
+    a, b = p[:-1], p[1:]
+    ok = (b - a) / fs <= max_gap_s
+    a, b = a[ok], b[ok]
+    return np.column_stack([a, b]), 60.0 * fs / (b - a)
+
+
+# ---------------------------------------------------------------------------
+# Escala por canal
+# ---------------------------------------------------------------------------
+
+
+def _scale(meta: dict) -> Tuple[float, str]:
+    """V → unidad de ingeniería. Proximidad: sensibilidad en mV/mil → mil."""
+    sens = float(meta.get("sensitivity_mv_per_eu") or 0.0) or 1.0
+    u = (meta.get("units") or "").strip()
+    if "mil" in u.lower():                     # la web trabaja en µm (ISO 7919 / API 670)
+        return 1000.0 / sens * 25.4, "µm pp"
+    if "µm" in u or "um" in u.lower():
+        return 1000.0 / sens, "µm pp"
+    return 1000.0 / sens, u or "V"
+
+
+# ---------------------------------------------------------------------------
+# Record para Rotodinámica
+# ---------------------------------------------------------------------------
+
+
+def timeline(rec_dir: str) -> Dict[str, np.ndarray]:
+    """rpm vs tiempo de la corrida (para elegir el instante a analizar)."""
+    man, X, fs = load(rec_dir)
+    ki = next((i for i, c in enumerate(man.get("channels", [])) if _is_kph(c)), None)
+    if ki is None or not fs:
+        return {"t": np.zeros(0), "rpm": np.zeros(0), "duration": X.shape[1] / (fs or 1)}
+    revs, rpm = _rev_table(pulses(X[ki], fs), fs)
+    return {"t": revs[:, 0] / fs if len(revs) else np.zeros(0), "rpm": rpm,
+            "duration": X.shape[1] / fs}
+
+
+def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int = 128,
+          sweep_points: int = 400) -> AnalysisRecord:
+    """AnalysisRecord de una captura de campo.
+
+    · channels / bearings: `n_revs` vueltas alrededor del instante `t_s` (s desde el
+      inicio; None = el final), remuestreadas a `spr` muestras por vuelta desde el
+      keyphasor (formato sincrónico). Sin keyphasor → onda cruda de ~0.5 s.
+    · sweeps: 1X (amplitud pp + fase de retraso) vs rpm de TODA la corrida, uno por
+      sonda (Bode / Polar).
+    · trends: Direct pp y 1X pp vs tiempo (Tendencias).
+    """
+    man, X, fs = load(rec_dir)
+    metas = man.get("channels", [])
+    ki = next((i for i, c in enumerate(metas) if _is_kph(c)), None)
+    p = pulses(X[ki], fs) if ki is not None else np.zeros(0, int)
+    revs, rpm_rev = _rev_table(p, fs)
+    started = float(man.get("started") or 0.0)
+    t0 = _dt.datetime.fromtimestamp(started) if started else _dt.datetime.now()
+    name = f"{t0:%Y-%m-%d %H:%M} · {man.get('machine', '')}".strip(" ·")
+
+    # ventana de vueltas alrededor del instante pedido
+    if len(revs):
+        centers = revs[:, 0] / fs
+        tc = centers[-1] if t_s is None else float(t_s)
+        j = int(np.argmin(np.abs(centers - tc)))
+        a = max(0, min(j - n_revs // 2, len(revs) - n_revs))
+        win = revs[a:a + n_revs]
+        win_rpm = float(np.mean(rpm_rev[a:a + n_revs]))
+    else:
+        win, win_rpm = np.zeros((0, 2), int), None
+
+    chans: List[Channel] = []
+    for i, meta in enumerate(metas):
+        if i == ki:
+            continue
+        k, unit = _scale(meta)
+        x = (X[i] - np.mean(X[i])) * k
+        lab = disp_name(meta.get("name", f"CH{i}"))
+        brg, ax = _bearing_axis(lab)
+        if len(win):
+            seg_v, seg_t = [], []
+            for (aa, bb) in win:
+                src = np.arange(aa, bb + 1)
+                dst = np.linspace(aa, bb, spr, endpoint=False)
+                seg_v.append(np.interp(dst, src, x[aa:bb + 1]))
+                seg_t.append(dst / fs)
+            v, t = np.concatenate(seg_v), np.concatenate(seg_t)
+            ch = Channel(label=lab, bearing=brg, axis=ax, t=t - t[0], v=v, rpm=win_rpm,
+                         spr=spr, unit=unit, source=lab, cap_point=lab, cap_axis=ax or "X",
+                         cap_time=f"{t0 + _dt.timedelta(seconds=float(win[0][0] / fs)):%Y-%m-%d %H:%M:%S}",
+                         machine=man.get("machine", ""))
+        else:
+            n = int(min(x.size, 0.5 * fs))
+            v = x[-n:]
+            ch = Channel(label=lab, bearing=brg, axis=ax, t=np.arange(n) / fs, v=v, rpm=None,
+                         unit=unit, source=lab, cap_point=lab, cap_axis=ax or "X",
+                         machine=man.get("machine", ""))
+        chans.append(ch)
+
+    # Y antes que X (convención Bently: Y = CH1)
+    chans.sort(key=lambda c: (c.bearing or "~", {"Y": 0, "X": 1}.get(c.axis, 2), c.label))
+    # cojinetes: pares X/Y por número
+    by_b: Dict[str, Dict[str, Channel]] = {}
+    for c in chans:
+        if c.bearing and c.axis:
+            by_b.setdefault(c.bearing, {})[c.axis] = c
+    bearings = [Bearing(name=f"{d['Y'].label}/{d['X'].label}", x=d["X"], y=d["Y"])
+                for b, d in sorted(by_b.items()) if "X" in d and "Y" in d]
+
+    # barridos 1X vs rpm de toda la corrida + tendencias
+    sweeps: List[Sweep] = []
+    trends: List[Trend] = []
+    if len(revs) >= 4:
+        lens = revs[:, 1] - revs[:, 0]
+        grp = max(1, len(revs) // sweep_points)
+        ng = len(revs) // grp
+        for i, meta in enumerate(metas):
+            if i == ki:
+                continue
+            k, unit = _scale(meta)
+            x = (X[i] - np.mean(X[i])) * k
+            lab = disp_name(meta.get("name", f"CH{i}"))
+            idx = np.concatenate([np.arange(a, b) for a, b in revs])
+            r = np.repeat(np.arange(len(revs)), lens)
+            th = 2.0 * np.pi * (idx - revs[r, 0]) / lens[r]
+            starts = np.concatenate([[0], np.cumsum(lens)[:-1]])
+            c = 2.0 * (np.add.reduceat(x[idx] * np.cos(th), starts)
+                       - 1j * np.add.reduceat(x[idx] * np.sin(th), starts)) / lens
+            # Direct pp por vuelta
+            mx = np.maximum.reduceat(x[idx], starts); mn = np.minimum.reduceat(x[idx], starts)
+            pp = mx - mn
+            cg = c[:ng * grp].reshape(ng, grp).mean(1)          # promedio vectorial
+            rg = rpm_rev[:ng * grp].reshape(ng, grp).mean(1)
+            tg = (revs[:ng * grp, 0] / fs).reshape(ng, grp).mean(1)
+            ppg = pp[:ng * grp].reshape(ng, grp).mean(1)
+            amp = 2.0 * np.abs(cg)                               # pp
+            ph = np.degrees(-np.angle(cg)) % 360.0               # retraso (Bently)
+            sweeps.append(Sweep(label=f"{lab} 1X", rpm=rg, amp=amp, phase=ph, unit=unit,
+                                source=os.path.basename(rec_dir), captured_at=t0.isoformat()))
+            brg, ax = _bearing_axis(lab)
+            times = [t0 + _dt.timedelta(seconds=float(s)) for s in tg]
+            for var, vals in (("Direct", ppg), ("1X", amp)):
+                trends.append(Trend(label=lab, bearing=brg, axis=ax, machine=man.get("machine", ""),
+                                    variable=var, unit=unit, times=times, values=vals,
+                                    speed=rg, valid=np.ones(ng, bool),
+                                    source=os.path.basename(rec_dir)))
+    return AnalysisRecord(name=name, channels=chans, bearings=bearings, sweeps=sweeps, trends=trends)
+
+
+def manifest_summary(rec_dir: str) -> dict:
+    try:
+        return json.load(open(os.path.join(rec_dir, "manifest.json")))
+    except Exception:  # noqa: BLE001
+        return {}

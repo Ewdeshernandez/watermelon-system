@@ -101,6 +101,23 @@ class SensorSpec:
                              units=self.units(), f_min=float(self.f_min), f_max=float(self.f_max))
 
 
+def inst_slug(name: str) -> str:
+    """Mismo slug que la config (instSlug en config.html): 'Rotor Kit Siga Group' →
+    'rotor_kit_siga_group'. Es el id de la máquina en Live."""
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(name or "").strip().lower())
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+
+
+def live_instance_id(m: "SimMachine") -> str:
+    """Id con el que se graban/suben las capturas: el enlace Live de la config o, si
+    no hay, el slug del nombre (antes se usaba el nombre tal cual → la grabación no
+    quedaba ligada a la máquina de Live ni a su cliente)."""
+    return (getattr(m, "instance_id", "") or "").strip() or inst_slug(m.name) or m.name
+
+
 @dataclass
 class SimMachine:
     name: str = "Maquina_1"
@@ -132,6 +149,8 @@ class SimMachine:
     client: str = ""
     location: str = ""
     machine_type: str = ""
+    # enlace con Live (instances / live_readings / grabaciones). "" = slug del nombre.
+    instance_id: str = ""
 
     # --- canales / stream ---------------------------------------------------
     def channels(self) -> List[ChannelConfig]:

@@ -108,7 +108,11 @@ def detect_keyphasor(
     if good.size < 3 or _frac < 0.6 or _prom < 4.0:
         return KeyphasorResult(None, None, 0, np.zeros(0, dtype=int), None)
 
-    rev_period = float(np.median(good))
+    # Periodo = PROMEDIO de los intervalos sanos, no la mediana: los flancos caen en
+    # muestras enteras y la mediana queda "cuantizada" (a 7541 rpm y 16.7 kHz daba
+    # 7519 rpm, −0.3 %) → el filtro 1X perdía fase y la amplitud se desplomaba.
+    _ok = good[np.abs(good - _m) <= 0.30 * _m]
+    rev_period = float(np.mean(_ok)) if _ok.size else float(np.median(good))
     rpm = 60.0 / rev_period
     return KeyphasorResult(
         rpm=rpm,

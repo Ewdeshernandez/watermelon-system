@@ -285,7 +285,7 @@ def test_setup_bridges_to_channel_configs_and_sensor_map():
     setup = AcqSetup(machine=MachineConfig(n_bearings=2), channels=auto_layout(MachineConfig(n_bearings=2)))
     ccs = setup_to_channel_configs(setup)
     assert [c.bnc_port for c in ccs] == [1, 2, 3, 4, 5]
-    assert ccs[0].coupling == "AC" and ccs[-1].coupling == "DC"
+    assert ccs[0].coupling == "DC" and ccs[-1].coupling == "DC"   # proximidad en DC → se lee el gap
     sm = setup_to_sensor_map(setup)
     assert len(sm) == 5
     assert sm[0]["sensitivity_mv_per_eu"] == 200.0
