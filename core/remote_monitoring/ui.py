@@ -454,7 +454,8 @@ def _render_monitoreo() -> None:
                                 "sensitivity_mv_per_eu": float(c.sensitivity_mv_per_eu or 0.0)}
                                for c in agent.channels]
                     rec = TransientRecorder(agent.instance_id, agent.sample_rate_hz, ch_meta,
-                                            machine=machine_name)
+                                            machine=machine_name,
+                                            fs_source=lambda: agent.sample_rate_hz)
                     agent.on_block = rec.append
                     st.session_state["rm_recorder"] = rec
                     st.session_state["rm_running"] = True     # que fluyan bloques

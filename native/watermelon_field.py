@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.29"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.30"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -500,6 +500,41 @@ def main() -> int:
         m_file.addAction(act_unlock)
         m_file.addSeparator(); m_file.addAction(act_quit)
 
+        def _show_rebuild_cover(title, sub):
+            """Pantalla de carga que TAPA la ventana mientras main() la rearma con la
+            máquina nueva. Sin ella se veía la ventana cerrarse y otra abrirse (parecía
+            que el programa se caía). Queda encima hasta que la nueva termina de pintar."""
+            try:
+                cov = QtWidgets.QWidget(None, QtCore.Qt.SplashScreen | QtCore.Qt.FramelessWindowHint
+                                        | QtCore.Qt.WindowStaysOnTopHint)
+                cov.setObjectName("wmCover")
+                cov.setStyleSheet("#wmCover{background:#0f1c2b;}"
+                                  "QLabel{color:#eaf1fb;background:transparent;}")
+                lay = QtWidgets.QVBoxLayout(cov)
+                lay.addStretch(1)
+                for txt, css in (("WATERMELON ROTORDYNAMICS",
+                                  "color:#7f9bb8;font-size:11px;font-weight:700;letter-spacing:3px;"),
+                                 (title, "font-size:22px;font-weight:700;margin-top:10px;"),
+                                 (sub, "color:#9db6cd;font-size:13px;margin-top:6px;")):
+                    lb = QtWidgets.QLabel(txt); lb.setAlignment(QtCore.Qt.AlignCenter)
+                    lb.setStyleSheet(css); lay.addWidget(lb)
+                bar = QtWidgets.QProgressBar(); bar.setRange(0, 0); bar.setTextVisible(False)
+                bar.setFixedSize(260, 4)
+                bar.setStyleSheet("QProgressBar{background:#1d3147;border:none;border-radius:2px;}"
+                                  "QProgressBar::chunk{background:#3b82c4;border-radius:2px;}")
+                row = QtWidgets.QHBoxLayout(); row.addStretch(1); row.addWidget(bar); row.addStretch(1)
+                lay.addSpacing(18); lay.addLayout(row)
+                lay.addStretch(1)
+                cov.setGeometry(win.frameGeometry())
+                cov.show(); cov.raise_()
+                for _ in range(3):
+                    app.processEvents()
+                pending["splash"] = cov
+                if os.environ.get("WM_DEV_COVER_SNAP"):
+                    cov.grab().save(os.environ["WM_DEV_COVER_SNAP"]); print("DEV_COVER saved")
+            except Exception as _ce:  # noqa: BLE001
+                print("rebuild cover failed:", _ce)
+
         def _open_saved_session(*_):
             """Abre una grabación CUALQUIERA (precarga todo): reconstruye la máquina desde
             el manifest del run y rearma la ventana en modo revisión. No exige reconfigurar."""
@@ -517,6 +552,11 @@ def main() -> int:
                 QtWidgets.QMessageBox.warning(win, "Abrir sesión",
                     "Esa carpeta no es un run. Entrá a Capturas/<equipo>/<run>/ (debe tener manifest.json).")
                 return
+            try:
+                from core.remote_monitoring.recorder import fix_manifest_fs as _fixfs
+                _fixfs(rec_dir)                     # runs viejos: fs pedida → fs REAL del DAQ
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 man = _json.load(open(mp))
             except Exception as e:  # noqa: BLE001
@@ -569,6 +609,7 @@ def main() -> int:
                            fs=fsR, sensors=sensors)
             path = os.path.join(_tmp.gettempdir(), "wm_replay_machine.json"); m.save(path)
             pending["path"] = path; pending["replay"] = rec_dir      # main rearma + auto-reproduce
+            _show_rebuild_cover("Abriendo la sesión…", "Cargando la grabación en modo revisión")
             app.quit()
         act_opendata.triggered.connect(_open_saved_session)
 
@@ -2327,22 +2368,9 @@ def main() -> int:
                     f"measured:\n\n{type(e).__name__}: {e}")
                 return
             pending["path"] = path                  # el loop de main reconstruye en caliente
-            # Aviso visible mientras se arma la ventana nueva (antes parecía que la
-            # app se cerraba y se volvía a abrir sola).
-            try:
-                _sp = QtWidgets.QLabel("Preparando la medición…\nAplicando la máquina al hardware")
-                _sp.setWindowFlags(QtCore.Qt.SplashScreen | QtCore.Qt.FramelessWindowHint
-                                   | QtCore.Qt.WindowStaysOnTopHint)
-                _sp.setAlignment(QtCore.Qt.AlignCenter)
-                _sp.setStyleSheet("background:#0f1c2b;color:#eaf1fb;border:1px solid #2b4866;"
-                                  "border-radius:10px;padding:28px 40px;font-size:15px;font-weight:600;")
-                _sp.adjustSize()
-                _g = win.frameGeometry()
-                _sp.move(_g.center() - _sp.rect().center())
-                _sp.show(); app.processEvents()
-                pending["splash"] = _sp
-            except Exception:  # noqa: BLE001
-                pass
+            # Pantalla de carga a ventana completa mientras se arma la nueva (antes
+            # parecía que la app se cerraba y se volvía a abrir sola).
+            _show_rebuild_cover("Preparando la medición…", f"Aplicando «{m.name}» al hardware")
             app.quit()
 
         def _form_to_setup():
@@ -3275,6 +3303,13 @@ def main() -> int:
                             and not pending.get("dev_js_done"):
                         pending["dev_js_done"] = True        # solo en la 1ª ventana
                         _cfg["view"].view.page().runJavaScript(os.environ["WM_DEV_JS"])
+                    if os.environ.get("WM_DEV_ACTION") and not pending.get("dev_act_done"):
+                        pending["dev_act_done"] = True       # p.ej. apply_measure (solo 1ª ventana)
+                        if os.environ["WM_DEV_ACTION"] == "do_apply":
+                            do_apply()
+                        else:
+                            _cfg_on_message({"wm": "action", "name": os.environ["WM_DEV_ACTION"],
+                                             "setup": _cfg.get("setup")})
                     QtCore.QTimer.singleShot(int(os.environ.get("WM_DEV_SNAP_DELAY", "2500")), lambda: (
                         win.grab().save(os.environ["WM_DEV_SNAPSHOT"]), print("DEV_SNAPSHOT saved")))
                 except Exception as _se:  # noqa: BLE001
@@ -5417,7 +5452,8 @@ def main() -> int:
                            for c in agent.channels]
                 rec = TransientRecorder(agent.instance_id, agent.sample_rate_hz, ch_meta,
                                         machine=args.machine, rec_id=(tag.strip() or None),
-                                        folder=_rec_folder())      # carpeta por TAG de la máquina
+                                        folder=_rec_folder(),      # carpeta por TAG de la máquina
+                                        fs_source=lambda: agent.sample_rate_hz)   # tasa REAL del DAQ
                 agent.on_block = rec.append          # captura CADA bloque desde el inicio
                 rec_state["session"] = rec; rec_state["saved"] = False
             except Exception:  # noqa: BLE001
@@ -5855,6 +5891,11 @@ def main() -> int:
             """Reconstruye la cruda (canales, muestras) desde data.f32 + index.jsonl.
             Los bloques se escriben canal-major; index.jsonl da el tamaño de cada uno."""
             import json as _json
+            try:
+                from core.remote_monitoring.recorder import fix_manifest_fs as _fixfs
+                _fixfs(rec_dir)
+            except Exception:  # noqa: BLE001
+                pass
             man = _json.load(open(os.path.join(rec_dir, "manifest.json")))
             fsR = float(man.get("sample_rate_hz") or man.get("fs") or agent.sample_rate_hz)
             nch = int(man.get("n_channels") or (len(vib) + (1 if kph_glob is not None else 0)))
@@ -6132,7 +6173,13 @@ def main() -> int:
         _w.showMaximized()
         _spl = pending.pop("splash", None)
         if _spl is not None:
-            QtCore.QTimer.singleShot(600, _spl.close)
+            # La pantalla de carga sigue ENCIMA de la ventana nueva hasta que ésta
+            # (y sus vistas web) terminan de pintar; luego se retira.
+            try:
+                _spl.setGeometry(_w.screen().availableGeometry()); _spl.raise_()
+            except Exception:  # noqa: BLE001
+                pass
+            QtCore.QTimer.singleShot(1800, _spl.close)
         _old = cur["win"]; cur["win"] = _w
         if _old is not None:
             for _stopper in (getattr(_old, "_timer", None), getattr(_old, "_agent", None)):

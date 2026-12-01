@@ -19,7 +19,7 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
@@ -138,8 +138,14 @@ class TransientRecorder:
 
     def __init__(self, instance_id: str, fs: float, ch_meta: List[dict],
                  machine: str = "", rec_id: Optional[str] = None,
-                 folder: Optional[str] = None) -> None:
+                 folder: Optional[str] = None,
+                 fs_source: Optional[Callable[[], float]] = None) -> None:
         self.fs = float(fs)
+        # fs_source → tasa REAL del hardware. El agente arranca el DAQ en otro hilo y
+        # el módulo delta-sigma la ajusta (en la NI 9229, 12800 pedidos → 50000/3 =
+        # 16667 Hz). Sin esto el manifest quedaba con la PEDIDA y al reproducir/en la
+        # web rpm y frecuencias salían ~23 % corridas.
+        self._fs_source = fs_source
         self.ch_meta = list(ch_meta)
         self.n_channels = len(ch_meta)
         self.rec_id = rec_id or time.strftime("rec_%Y%m%d_%H%M%S")
@@ -170,6 +176,8 @@ class TransientRecorder:
         if b.ndim != 2 or b.shape[0] != self.n_channels:
             return
         n = int(b.shape[1])
+        if self.status.blocks == 0:
+            self._refresh_fs()
         try:
             with self._lock:
                 self._data.write(b.tobytes())
@@ -190,7 +198,19 @@ class TransientRecorder:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _refresh_fs(self) -> None:
+        if self._fs_source is None:
+            return
+        try:
+            v = float(self._fs_source())
+        except Exception:  # noqa: BLE001
+            return
+        if v > 0 and abs(v - self.fs) > 1e-6:
+            self.fs = v
+            self.status.fs = v
+
     def stop(self) -> RecorderStatus:
+        self._refresh_fs()
         with self._lock:
             if self._open:
                 self._open = False
@@ -202,7 +222,9 @@ class TransientRecorder:
                 try:
                     p = os.path.join(self.dir, "manifest.json")
                     m = json.load(open(p))
-                    m.update(stopped=time.time(), samples=self.status.samples,
+                    m.update(fs=self.fs, sample_rate_hz=self.fs,
+                             fs_real=self._fs_source is not None,
+                             stopped=time.time(), samples=self.status.samples,
                              blocks=self.status.blocks, duration_s=self.status.duration_s)
                     json.dump(m, open(p, "w"), indent=2)
                 except Exception:  # noqa: BLE001
@@ -308,6 +330,7 @@ def upload_recording(rec_dir: str) -> dict:
     if client is None:
         return {"ok": False, "reason": "offline"}
     try:
+        fix_manifest_fs(rec_dir)
         manifest = json.load(open(os.path.join(rec_dir, "manifest.json")))
         rec_id = manifest["rec_id"]
         # instance_id REAL del manifest (la carpeta puede llamarse por el tag); fallback
@@ -511,8 +534,64 @@ def list_all_recordings() -> List[dict]:
     return out
 
 
+def _ni_rates() -> List[float]:
+    """Tasas que pueden generar los módulos delta-sigma NI (9234: 51.2k/n · 9229: 50k/n)."""
+    out = set()
+    for n in range(1, 32):
+        out.add(51200.0 / n); out.add(50000.0 / n)
+    return sorted(out)
+
+
+def measured_fs(rec_dir: str) -> Optional[float]:
+    """Tasa REAL de una grabación: muestras / tiempo de reloj entre bloques (las lecturas
+    del DAQ bloquean al ritmo del hardware), redondeada a la tasa NI posible más cercana.
+    None si no hay índice suficiente (< 10 s) o no calza con ninguna tasa NI (±2 %)."""
+    idx = os.path.join(rec_dir, "index.jsonl")
+    if not os.path.isfile(idx):
+        return None
+    ts, ns = [], []
+    for line in open(idx):
+        try:
+            e = json.loads(line)
+            ts.append(float(e["ts"])); ns.append(int(e["n"]))
+        except Exception:  # noqa: BLE001
+            continue
+    if len(ts) < 20 or ts[-1] - ts[0] < 10.0:
+        return None
+    est = sum(ns[1:]) / (ts[-1] - ts[0])
+    best = min(_ni_rates(), key=lambda r: abs(r - est))
+    return best if abs(best - est) / est < 0.02 else None
+
+
+def fix_manifest_fs(rec_dir: str) -> Optional[float]:
+    """Corrige el manifest de grabaciones viejas que guardaron la fs PEDIDA en vez de la
+    real (bug ≤ v0.11.29). Si la real difiere > 3 % la escribe en el manifest (guarda la
+    original en fs_requested) y la devuelve; si no, None."""
+    p = os.path.join(rec_dir, "manifest.json")
+    try:
+        m = json.load(open(p))
+    except Exception:  # noqa: BLE001
+        return None
+    if m.get("fs_real") or m.get("fs_requested"):     # ya trae la tasa real / ya corregido
+        return None
+    decl = float(m.get("sample_rate_hz") or m.get("fs") or 0)
+    real = measured_fs(rec_dir)
+    if not real or not decl or abs(real - decl) / decl <= 0.03:
+        return None
+    m.setdefault("fs_requested", decl)
+    m.update(fs=real, sample_rate_hz=real)
+    if m.get("samples"):
+        m["duration_s"] = int(m["samples"]) / real
+    try:
+        json.dump(m, open(p, "w"), indent=2)
+    except Exception:  # noqa: BLE001
+        return None
+    return real
+
+
 def load_recording(rec_dir: str) -> Tuple[dict, np.ndarray]:
     """Reconstruye (manifest, waveform completa (canales, muestras)) del registro."""
+    fix_manifest_fs(rec_dir)
     manifest = json.load(open(os.path.join(rec_dir, "manifest.json")))
     nch = int(manifest["n_channels"])
     raw = np.fromfile(os.path.join(rec_dir, "data.f32"), dtype=np.float32)
