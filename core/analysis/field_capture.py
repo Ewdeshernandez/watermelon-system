@@ -158,7 +158,7 @@ def sync_spr(rpm: float, fs: float, base: int = 128, fmax_hz: float = 1000.0) ->
 
 
 def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int = 128,
-          sweep_points: int = 400) -> AnalysisRecord:
+          avg_revs: int = 8) -> AnalysisRecord:
     """AnalysisRecord de una captura de campo.
 
     · channels / bearings: `n_revs` vueltas alrededor del instante `t_s` (s desde el
@@ -227,44 +227,100 @@ def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int 
     bearings = [Bearing(name=f"{d['Y'].label}/{d['X'].label}", x=d["X"], y=d["Y"])
                 for b, d in sorted(by_b.items()) if "X" in d and "Y" in d]
 
-    # barridos 1X vs rpm de toda la corrida + tendencias
+    # Barridos 1X vs rpm de TODA la corrida: UNA muestra por vuelta (más data en
+    # Bode / Polar / Shaft Centerline = mejor diagnóstico). El 1X de una vuelta sola
+    # trae ruido no sincrónico → promedio vectorial móvil de `avg_revs` vueltas
+    # (centrado), que conserva todas las muestras.
     sweeps: List[Sweep] = []
     trends: List[Trend] = []
+    gaps: Dict[str, Dict[str, Channel]] = {}
     if len(revs) >= 4:
         lens = revs[:, 1] - revs[:, 0]
-        grp = max(1, len(revs) // sweep_points)
-        ng = len(revs) // grp
+        idx = np.concatenate([np.arange(a, b) for a, b in revs])
+        r = np.repeat(np.arange(len(revs)), lens)
+        th = 2.0 * np.pi * (idx - revs[r, 0]) / lens[r]
+        starts = np.concatenate([[0], np.cumsum(lens)[:-1]])
+        cos_t, sin_t = np.cos(th), np.sin(th)
+        t_rev = revs[:, 0] / fs
+        times = [t0 + _dt.timedelta(seconds=float(s_)) for s_ in t_rev]
+        k_avg = int(min(avg_revs, len(revs)))
+        win_k = np.ones(k_avg)
+        norm = np.convolve(np.ones(len(revs)), win_k, mode="same")
         for i, meta in enumerate(metas):
             if i == ki:
                 continue
             k, unit = _scale(meta)
-            x = (X[i] - np.mean(X[i])) * k
+            raw = X[i]
+            x = (raw - np.mean(raw)) * k
             lab = disp_name(meta.get("name", f"CH{i}"))
-            idx = np.concatenate([np.arange(a, b) for a, b in revs])
-            r = np.repeat(np.arange(len(revs)), lens)
-            th = 2.0 * np.pi * (idx - revs[r, 0]) / lens[r]
-            starts = np.concatenate([[0], np.cumsum(lens)[:-1]])
-            c = 2.0 * (np.add.reduceat(x[idx] * np.cos(th), starts)
-                       - 1j * np.add.reduceat(x[idx] * np.sin(th), starts)) / lens
-            # Direct pp por vuelta
-            mx = np.maximum.reduceat(x[idx], starts); mn = np.minimum.reduceat(x[idx], starts)
-            pp = mx - mn
-            cg = c[:ng * grp].reshape(ng, grp).mean(1)          # promedio vectorial
-            rg = rpm_rev[:ng * grp].reshape(ng, grp).mean(1)
-            tg = (revs[:ng * grp, 0] / fs).reshape(ng, grp).mean(1)
-            ppg = pp[:ng * grp].reshape(ng, grp).mean(1)
-            amp = 2.0 * np.abs(cg)                               # pp
-            ph = np.degrees(-np.angle(cg)) % 360.0               # retraso (Bently)
-            sweeps.append(Sweep(label=f"{lab} 1X", rpm=rg, amp=amp, phase=ph, unit=unit,
-                                source=os.path.basename(rec_dir), captured_at=t0.isoformat()))
             brg, ax = _bearing_axis(lab)
-            times = [t0 + _dt.timedelta(seconds=float(s)) for s in tg]
-            for var, vals in (("Direct", ppg), ("1X", amp)):
-                trends.append(Trend(label=f"{lab} {var}", bearing=brg, axis=ax, machine=man.get("machine", ""),
-                                    variable=var, unit=unit, times=times, values=vals,
-                                    speed=rg, valid=np.ones(ng, bool),
+            xi = x[idx]
+            c = 2.0 * (np.add.reduceat(xi * cos_t, starts)
+                       - 1j * np.add.reduceat(xi * sin_t, starts)) / lens
+            c = np.convolve(c, win_k, mode="same") / norm          # promedio vectorial
+            amp = 2.0 * np.abs(c)                                 # pp
+            ph = np.degrees(-np.angle(c)) % 360.0                 # retraso (Bently)
+            pp = np.maximum.reduceat(xi, starts) - np.minimum.reduceat(xi, starts)
+            sweeps.append(Sweep(label=f"{lab} 1X", rpm=rpm_rev.copy(), amp=amp, phase=ph,
+                                unit=unit, source=os.path.basename(rec_dir),
+                                captured_at=t0.isoformat()))
+            for var, vals in (("Direct", pp), ("1X", amp)):
+                trends.append(Trend(label=f"{lab} {var}", bearing=brg, axis=ax,
+                                    machine=man.get("machine", ""), variable=var, unit=unit,
+                                    times=times, values=vals, speed=rpm_rev.copy(),
+                                    valid=np.ones(len(revs), bool),
                                     source=os.path.basename(rec_dir)))
-    return AnalysisRecord(name=name, channels=chans, bearings=bearings, sweeps=sweeps, trends=trends)
+            # GAP por vuelta (distancia sonda–eje, positiva) para Shaft Centerline
+            if _is_prox(meta) and brg and ax in ("X", "Y"):
+                gk = _gap_scale(meta)
+                g = -np.add.reduceat(raw[idx], starts) / lens * gk
+                # promedio móvil de 16 vueltas: el gap DC por vuelta trae ruido de ±1 mil
+                # (la trayectoria del centro de eje se pierde en la nube); conserva todas.
+                kg = int(min(16, g.size))
+                if kg > 1:
+                    _wg = np.ones(kg)
+                    g = np.convolve(g, _wg, mode="same") / np.convolve(np.ones(g.size), _wg, mode="same")
+                gaps.setdefault(brg, {})[ax] = Channel(
+                    label=lab, bearing=brg, axis=ax, t=t_rev - t_rev[0], v=g, rpm=float(rpm_rev.max()),
+                    unit=unit.split()[0], source=lab, kind="gap", speed=rpm_rev.copy(),
+                    times=[f"{tt:%d/%m/%Y %H:%M:%S}" for tt in times],
+                    machine=man.get("machine", ""))
+    gap_bearings = [Bearing(name=f"{d['Y'].label}/{d['X'].label}", x=d["X"], y=d["Y"])
+                    for b, d in sorted(gaps.items()) if "X" in d and "Y" in d]
+    return AnalysisRecord(name=name, channels=chans, bearings=bearings, sweeps=sweeps,
+                          trends=trends, gap_bearings=gap_bearings)
+
+
+def _is_prox(meta: dict) -> bool:
+    u = (meta.get("units") or "").lower()
+    return ("mil" in u or "µm" in u or "um" in u) and (meta.get("coupling") or "DC").upper() == "DC"
+
+
+def _gap_scale(meta: dict) -> float:
+    """V → distancia en la unidad de la sonda (mil o µm): gap = −V / sensibilidad."""
+    sens = float(meta.get("sensitivity_mv_per_eu") or 0.0) or 1.0
+    return 1000.0 / sens
+
+
+def nav_samples(t: np.ndarray, rpm: np.ndarray, step_rpm: float = 100.0,
+                steady_s: float = 2.0) -> List[Tuple[float, float]]:
+    """Muestras para NAVEGAR onda/espectro/órbita (System1: transitorio por Δrpm,
+    estable por tiempo). Una nueva muestra cada `step_rpm` de cambio de velocidad o
+    cada `steady_s` segundos si la velocidad no cambia. step_rpm<=0 → cada vuelta.
+    Solo para navegar: Bode/Polar/SCL usan TODAS las vueltas."""
+    t = np.asarray(t, float); rpm = np.asarray(rpm, float)
+    if not t.size:
+        return []
+    if step_rpm <= 0:
+        return [(float(a), float(b)) for a, b in zip(t, rpm)]
+    out = [(float(t[0]), float(rpm[0]))]
+    lr, lt = rpm[0], t[0]
+    for ti, ri in zip(t[1:], rpm[1:]):
+        if abs(ri - lr) >= step_rpm or (ti - lt) >= steady_s:
+            out.append((float(ti), float(ri))); lr, lt = ri, ti
+    if out[-1][0] != float(t[-1]):
+        out.append((float(t[-1]), float(rpm[-1])))
+    return out
 
 
 def manifest_summary(rec_dir: str) -> dict:
