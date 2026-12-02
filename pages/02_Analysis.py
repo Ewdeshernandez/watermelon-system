@@ -1709,7 +1709,7 @@ def _bearing_id(*vals):
 def _probe_angles(bid):
     """(ang_x, ang_y, zona) por cojinete (FUENTE ÚNICA: core.rd_figures)."""
     from core.rd_figures import probe_angles
-    return probe_angles(bid)
+    return probe_angles(bid, iid=cur_iid)       # ubicación de sondas desde Machines
 
 
 def _gap_to_vh(dgx: np.ndarray, dgy: np.ndarray, ang_x: float = 135.0, ang_y: float = 135.0):
@@ -3290,7 +3290,7 @@ elif view == "Shaft Centerline":
                 f"<span class='sc-pill'>op <b>{(b.x.rpm or 0):.0f} rpm</b></span></div>"
                 f"<div class='sc-hint'>Círculo = claro · anillo rojo ε 0.95 (contacto) · "
                 f"anillo azul ε 0.30 (riesgo whirl) · flecha = carga · "
-                f"{'generador — sondas arriba' if _zona_sc == 'generador' else 'turbina — sondas abajo'} "
+                f"{'sondas ' + ('arriba' if max(_angx_sc, _angy_sc) <= 90 else 'abajo') + (' (Machines)' if _zona_sc == 'Machines' else '')} "
                 f"X {_angx_sc:.0f}°R / Y {_angy_sc:.0f}°L (Bently) → H/V real. "
                 f"ε 0=centro, 1=contacto.</div>")
         else:

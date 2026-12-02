@@ -272,7 +272,8 @@ def build_orbit_grids(bearings_norm: List[Dict[str, Any]], *,
             spr=int(b.get("spr", 0) or 0), rpm=float(b.get("rpm", 0) or 0),
             bearing_label=lbl, x_label=b.get("x_label", "X") or "X",
             y_label=b.get("y_label", "Y") or "Y", unit=b.get("unit", "µm") or "µm",
-            machine=b.get("machine", ""), stamp=b.get("stamp", ""), fmode=fmode)
+            machine=b.get("machine", ""), stamp=b.get("stamp", ""), fmode=fmode,
+            ang_x=b.get("ang_x"), ang_y=b.get("ang_y"))        # sondas desde Machines
         if not len(d["xv"]):
             continue
         groups.setdefault(machine_of(bearing_number(lbl)), []).append(d)

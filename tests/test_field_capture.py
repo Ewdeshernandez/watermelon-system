@@ -77,3 +77,17 @@ def test_nav_samples_step_by_rpm_then_time():
     steady = [t_ for t_, r_ in nav if r_ >= 2990]
     assert 4 <= len(steady) <= 7                           # ~cada 2 s en estable
     assert len(FC.nav_samples(t, rpm, step_rpm=0)) == t.size
+
+
+def test_probe_angles_come_from_machines_config(monkeypatch):
+    from types import SimpleNamespace as NS
+    from core import rd_figures as RF
+    import core.remote_monitoring.config as C
+    setup = NS(channels=[NS(point_label="1Y_D", sensor_type="proximity", angle_deg=45.0, plane=1),
+                         NS(point_label="1X_D", sensor_type="proximity", angle_deg=45.0, plane=1),
+                         NS(point_label="KPH", sensor_type="keyphasor", angle_deg=90.0, plane=0)])
+    monkeypatch.setattr(C, "find_setup_cloud_by_instance", lambda iid, client=None: {"setup": setup})
+    RF._CFG_ANG_CACHE.clear()
+    assert RF.probe_angles("1", iid="rk") == (45.0, 45.0, "Machines")      # no la tabla del SGT-300
+    assert RF.probe_angles("1")[:2] == (135.0, 135.0)                       # sin máquina → respaldo
+    RF._CFG_ANG_CACHE.clear()
