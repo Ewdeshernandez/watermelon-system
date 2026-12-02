@@ -54,16 +54,57 @@ def bearing_id(*vals) -> str:
     return ""
 
 
-def probe_angles(bid) -> Tuple[float, float, str]:
-    """(ang_x, ang_y, zona) por nº de cojinete."""
+_CFG_ANG_CACHE: dict = {}          # iid → (timestamp, {cojinete: (ang_x, ang_y)})
+_CFG_ANG_TTL = 300.0
+
+
+def config_probe_angles(iid) -> dict:
+    """Ángulos de montaje de las sondas de proximidad DESDE MACHINES (configuración
+    de la máquina): {nº cojinete: (ang_x, ang_y)}. Convención Bently: 0° = arriba,
+    X del lado derecho y Y del izquierdo. Caché 5 min. {} si no hay configuración."""
+    import time as _t
+    if not iid:
+        return {}
+    hit = _CFG_ANG_CACHE.get(iid)
+    if hit and _t.time() - hit[0] < _CFG_ANG_TTL:
+        return hit[1]
+    out: dict = {}
+    try:
+        from core.analysis.model import _bearing_axis
+        from core.remote_monitoring.config import find_setup_cloud_by_instance
+        row = find_setup_cloud_by_instance(str(iid))
+        setup = (row or {}).get("setup")
+        acc: dict = {}
+        for ch in (getattr(setup, "channels", None) or []):
+            if (getattr(ch, "sensor_type", "") or "").lower() != "proximity":
+                continue
+            b, ax = _bearing_axis((getattr(ch, "point_label", "") or "").replace("_", ""))
+            b = b or str(getattr(ch, "plane", "") or "")
+            if b and ax in ("X", "Y"):
+                acc.setdefault(b, {})[ax] = float(getattr(ch, "angle_deg", 0.0) or 0.0)
+        out = {b: (d["X"], d["Y"]) for b, d in acc.items() if "X" in d and "Y" in d}
+    except Exception:  # noqa: BLE001
+        out = {}
+    _CFG_ANG_CACHE[iid] = (_t.time(), out)
+    return out
+
+
+def probe_angles(bid, iid=None) -> Tuple[float, float, str]:
+    """(ang_x, ang_y, origen) por nº de cojinete. REGLA: la ubicación de las sondas
+    sale SIEMPRE de la configuración de la máquina en Machines (iid). La tabla fija
+    del SGT-300 queda solo como respaldo para máquinas sin configuración."""
+    cfg = config_probe_angles(iid) if iid else {}
+    if str(bid) in cfg:
+        ax, ay = cfg[str(bid)]
+        return ax, ay, "Machines"
     if str(bid) in PROBES_UP_45:
         return 45.0, 45.0, ("generador" if str(bid) in GEN_BEARINGS else "gearbox")
     return 135.0, 135.0, "turbina"
 
 
-def bearing_angles(bb) -> Tuple[float, float, str]:
+def bearing_angles(bb, iid=None) -> Tuple[float, float, str]:
     return probe_angles(bearing_id(getattr(bb.x, "bearing", ""), getattr(bb.y, "bearing", ""),
-                                   bb.x.label, bb.y.label, bb.name))
+                                   bb.x.label, bb.y.label, bb.name), iid=iid)
 
 
 def spectrum_kind(unit: str) -> str:

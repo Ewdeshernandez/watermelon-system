@@ -137,7 +137,7 @@ def _view_spectrum(rec, k):
                "velocity / acceleration in RMS.")
 
 
-def _view_orbit(rec, k):
+def _view_orbit(rec, k, iid=None):
     from core.rd_figures import NOBAR, bearing_angles, orbit_data, orbit_figure, orbit_row
     from core.ui_industrial import html_table
     brgs = [b for b in rec.bearings if b.has_xy]
@@ -151,7 +151,7 @@ def _view_orbit(rec, k):
         fmode = "Direct"
 
     def _ang(bb):
-        ax, ay, _z = bearing_angles(bb)
+        ax, ay, _z = bearing_angles(bb, iid=iid)            # ubicación de sondas desde Machines
         return ax, ay
 
     datas = [(bb, orbit_data(bb, fmode, *_ang(bb))) for bb in brgs]
@@ -246,7 +246,7 @@ def render_rd_mirror(instance_id: str) -> None:
             elif view == _VIEWS[1]:
                 _view_spectrum(rec, k)
             else:
-                _view_orbit(rec, k)
+                _view_orbit(rec, k, iid=src)
         except Exception as e:  # noqa: BLE001
             import logging
             logging.warning("rd mirror view failed: %s", e)

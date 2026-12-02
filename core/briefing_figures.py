@@ -803,9 +803,12 @@ def orbit_bundle(instance_id: str) -> Dict[str, Any]:
         _rpm = float(payload.get("operating_speed_rpm") or 0) or _instance_rpm(instance_id)
         _unit = str(payload.get("amp_unit", "") or "µm")
         bnorm: List[Dict[str, Any]] = []
+        from core.rd_figures import probe_angles as _pa, bearing_id as _bid
         for b in bearings:
             lbl = b.get("bearing_label", "")
-            bnorm.append(dict(
+            _ax, _ay, _o = _pa(_bid(lbl, b.get("x_sensor_label"), b.get("y_sensor_label")),
+                               iid=instance_id)              # ubicación de sondas: Machines
+            bnorm.append(dict(ang_x=_ax, ang_y=_ay,
                 label=lbl, x=b.get("x_values"), y=b.get("y_values"),
                 x_label=(b.get("x_sensor_label") or f"{lbl} X"),
                 y_label=(b.get("y_sensor_label") or f"{lbl} Y"),
