@@ -79,7 +79,11 @@ def ensure_bearings(setup: AcqSetup) -> AcqSetup:
         nb = int(mm.get("bearings") or 0)
         label = str(mm.get("name") or mm.get("type") or "").strip()
         names += [label] * nb
-    count = len(names) or int(setup.machine.n_bearings or 0)
+    # nº de cojinetes = el mayor entre el tren dibujado, el declarado y los que
+    # tienen sondas (una máquina sin tren dibujado igual muestra sus cojinetes 4/5/6).
+    _probed = [int(c.plane or 0) for c in setup.channels
+               if (c.sensor_type or "") in ("proximity", "velometer", "accelerometer")]
+    count = max(len(names), int(setup.machine.n_bearings or 0), max(_probed or [0]))
     have = {int(b.n): b for b in (setup.bearings or [])}
     out = []
     for n in range(1, count + 1):

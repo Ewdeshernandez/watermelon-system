@@ -102,17 +102,19 @@ def bearing_clearance(bid, iid=None, unit: str = "µm"):
     return v, (getattr(b, "clearance_source", "") or "oem")
 
 
-def bearing_rotation(bid, iid=None) -> Optional[str]:
-    """Giro de la sección del cojinete (CW/CCW) desde Machines; si el cojinete no
-    tiene uno propio, el de la máquina. None si no hay configuración."""
-    setup = config_setup(iid) if iid else None
-    if setup is None:
-        return None
+def bearing_rotation(bid, iid=None, inherit: bool = False) -> Optional[str]:
+    """Giro de la sección del cojinete (CW/CCW) configurado EXPLÍCITAMENTE en Machines.
+    inherit=True: si el cojinete no tiene giro propio, el de la máquina. Por defecto
+    NO hereda: un giro general de máquina no debe pisar el giro por sección (un
+    gearbox invierte el giro aguas abajo). None = sin dato."""
     b = bearing_info(bid, iid)
     r = (getattr(b, "rotation", "") or "").upper() if b is not None else ""
     if r in ("CW", "CCW"):
         return r
-    r = (getattr(setup.machine, "rotation", "") or "").upper()
+    if not inherit:
+        return None
+    setup = config_setup(iid) if iid else None
+    r = (getattr(getattr(setup, "machine", None), "rotation", "") or "").upper()
     return r if r in ("CW", "CCW") else None
 
 
