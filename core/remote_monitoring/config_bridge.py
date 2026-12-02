@@ -18,6 +18,8 @@ Mensajes página → host:  {wm:'action', name, setup, ...}
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, List, Optional
 
 from core.remote_monitoring.builder_spec import _SDEF, fit_bncs_to_hardware, merge_builder_spec
@@ -31,8 +33,9 @@ from core.remote_monitoring.config import (
     validate_setup,
 )
 
-STEPS = ["Machine", "Constructor", "Sensors & layout", "Channel editor",
+STEPS = ["Machine", "Constructor", "Bearings", "Sensors & layout", "Channel editor",
          "Acquisition", "Validation", "Summary"]
+LAST_STEP = len(STEPS) - 1          # Summary (todo desbloqueado)
 
 # Banda de MEDICIÓN del Direct por familia (API 670 / ISO 7919 / ISO 20816).
 MEASURE_BAND_DEFAULTS = {"prox": [1.0, 1000.0], "vel": [10.0, 1000.0], "accel": [10.0, 1000.0]}
@@ -65,8 +68,34 @@ def defaults_payload() -> Dict[str, Any]:
     return out
 
 
+def ensure_bearings(setup: AcqSetup) -> AcqSetup:
+    """Un BearingRow por cojinete del tren (lo dibuja el Constructor). Conserva los
+    datos ya cargados (por nº), nombra el equipo de cada cojinete desde el tren y
+    hereda el giro de la máquina si no tiene uno propio."""
+    from core.remote_monitoring.config import BearingRow
+    machines = list((setup.layout or {}).get("machines") or [])
+    names: List[str] = []
+    for mm in machines:
+        nb = int(mm.get("bearings") or 0)
+        label = str(mm.get("name") or mm.get("type") or "").strip()
+        names += [label] * nb
+    count = len(names) or int(setup.machine.n_bearings or 0)
+    have = {int(b.n): b for b in (setup.bearings or [])}
+    out = []
+    for n in range(1, count + 1):
+        b = have.get(n) or BearingRow(n=n, type=(setup.machine.bearing_type
+                                                 if setup.machine.bearing_type in
+                                                 ("plain", "tilting_pad", "rolling") else "plain"))
+        if not b.equipment and n - 1 < len(names):
+            b.equipment = names[n - 1]
+        out.append(b)
+    setup.bearings = out
+    return setup
+
+
 def normalize(setup: AcqSetup) -> Dict[str, Any]:
     """AcqSetup → dict para la página (con bandas por defecto si faltan)."""
+    ensure_bearings(setup)
     d = setup_to_dict(setup)
     acq = d.setdefault("acquisition", {})
     if not acq.get("samples_per_rev"):
@@ -122,6 +151,20 @@ def findings(setup_dict: Dict[str, Any]) -> List[Dict[str, str]]:
                 out.insert(0, {"level": "warn", "code": "live_variable",
                                "message": f"{ch.point_label.replace('_', '')}: no Live variable — "
                                           f"its history from the rack will not continue."})
+    # Cojinetes con sondas X/Y pero sin claro → Shaft Centerline no calcula ε.
+    ensure_bearings(setup)
+    _pairs = set()
+    for ch in setup.channels:
+        if (ch.sensor_type or "") == "proximity":
+            _m = re.match(r"(\d+)([XY])", (ch.point_label or "").replace("_", ""), re.I)
+            if _m:
+                _pairs.add((int(_m.group(1)), _m.group(2).upper()))
+    _miss = [b.n for b in setup.bearings
+             if (b.n, "X") in _pairs and (b.n, "Y") in _pairs and not (b.clearance or 0) > 0]
+    if _miss:
+        out.append({"level": "warn", "code": "bearing_clearance",
+                    "message": "Bearing(s) " + ", ".join(str(n) for n in _miss) + " have X/Y probes "
+                               "but no clearance — Shaft Centerline will not compute ε (step Bearings)."})
     return out
 
 

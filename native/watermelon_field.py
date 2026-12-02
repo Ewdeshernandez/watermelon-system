@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.35"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.36"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -91,6 +91,12 @@ def real_stream_config(m, cfg, chassis: str):
             floor = 16.0 if getattr(s, "kind", "") in ("prox", "keyphasor") else 5.0
             ch.voltage_range = max(floor, bias * 1.5 + 2.0)
     return cfg
+
+
+def _cb_last() -> int:
+    """Último paso de la configuración (Summary) — definido en config_bridge.STEPS."""
+    from core.remote_monitoring.config_bridge import LAST_STEP
+    return LAST_STEP
 
 
 def build_agent(args) -> AcqAgent:
@@ -2976,7 +2982,7 @@ def main() -> int:
             _sync_next_btn()
         _init_gate()
 
-        # ====== config.html — configuración de 7 pasos, MISMO archivo que la web ======
+        # ====== config.html — configuración de 8 pasos, MISMO archivo que la web ======
         # La pantalla de Configuración pasa a ser native/field_ui/config.html (idéntica a
         # pages/00_Machines.py). Las pestañas Qt quedan OCULTAS como modelo interno: la
         # adquisición sigue leyendo read_form()/widgets → nada cambia al medir. Python es
@@ -3169,7 +3175,7 @@ def main() -> int:
                 _cfg["view"].send({"wm": "toast", "text": "Could not load that machine"})
                 return
             setup, _fit_msg = _cfg_fit_hw(setup)
-            _cfg_send_init(setup, sid=sid, base=base, unlocked=6, step=0,
+            _cfg_send_init(setup, sid=sid, base=base, unlocked=_cb_last(), step=0,
                            toast=f"Loaded {setup.machine.name}" + (f" · v{base}" if base else "")
                            + (f" — {_fit_msg}. Pulsa Guardar para conservarlo." if _fit_msg else ""))
             _cfg_sync_widgets()
@@ -3361,7 +3367,7 @@ def main() -> int:
                 _cfg["imported"] = None
                 _import_config()
                 if _cfg.get("imported") is not None:
-                    _cfg_send_init(_cfg["imported"], unlocked=6, step=0, toast="File loaded")
+                    _cfg_send_init(_cfg["imported"], unlocked=_cb_last(), step=0, toast="File loaded")
                     _cfg_extras_apply(_cfg["imported"])
             elif name == "apply_measure":
                 _diag("CLICK medir")
@@ -3424,7 +3430,7 @@ def main() -> int:
                     # Rearme tras "Medir": la misma máquina sigue cargada.
                     from core.remote_monitoring.config import setup_from_dict as _sfd0
                     _cfg_send_init(_sfd0(_carry["setup"]), sid=_carry.get("sid"),
-                                   base=_carry.get("base"), unlocked=6, step=6, built=True)
+                                   base=_carry.get("base"), unlocked=_cb_last(), step=_cb_last(), built=True)
                     _built["ok"] = True
                 else:
                     # Máquina NUEVA: los sensores los define el tren del Constructor. No

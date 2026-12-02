@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  Watermelon · Machine configuration (7 steps) — FUENTE ÚNICA campo + web.
+  Watermelon · Machine configuration (8 steps) — FUENTE ÚNICA campo + web.
     Campo (PySide6/QWebEngine): config.html            (piel oscura)
     Web   (Streamlit component): config.html#web-light (piel clara)
   Solo dibuja/edita. La lógica (defaults, merge del constructor, validación API 670,
@@ -156,7 +156,9 @@ var HOST=/web/.test(HASH)?'web':'field';
 if(/light/.test(HASH)) document.body.classList.add('light');
 document.body.classList.add(HOST);
 
-var STEPS=['Machine','Constructor','Sensors & layout','Channel editor','Acquisition','Validation','Summary'];
+var STEPS=['Machine','Constructor','Bearings','Sensors & layout','Channel editor','Acquisition','Validation','Summary'];
+// Índices por nombre (el paso «Bearings» corrió los demás): nunca números sueltos.
+var ST_BRG=2, ST_SENS=3, ST_CH=4, ST_ACQ=5, ST_VAL=6, ST_LAST=STEPS.length-1;
 var TYPES=['proximity','velometer','accelerometer','keyphasor'];
 var KNAME={proximity:'Proximity',velometer:'Velocity',accelerometer:'Accelerometer',keyphasor:'Keyphasor'};
 var KCOL={proximity:'var(--c-prox)',velometer:'var(--c-vel)',accelerometer:'var(--c-accel)',keyphasor:'var(--c-kph)'};
@@ -180,12 +182,12 @@ window.wmReceive=function(m){
   if(!m||!m.wm) return;
   if(m.wm==='init'){
     S=m.setup; LIB=m.library||[]; V=m.versions||[]; CL=m.clients||[]; D=m.defaults||D; CUR=m.current||'';
-    unlocked=(m.unlocked==null?6:m.unlocked); built=!!m.built; step=(m.step==null?0:m.step);
+    unlocked=(m.unlocked==null?ST_LAST:Math.min(m.unlocked,ST_LAST)); built=!!m.built; step=(m.step==null?0:m.step);
     selCh=0; FIND=null; REPORT=null; showNotice(null); render();
   } else if(m.wm==='setup'){
     S=m.setup; if(m.report){ REPORT=m.report; built=true; unlocked=Math.max(unlocked,2); }
     if(selCh>=S.channels.length) selCh=0; FIND=null; render(); changed();
-  } else if(m.wm==='findings'){ FIND=m.findings||[]; if(step===5) stepValidation(); renderActions(); }
+  } else if(m.wm==='findings'){ FIND=m.findings||[]; if(step===ST_VAL) stepValidation(); renderActions(); }
   else if(m.wm==='versions'){ V=m.versions||[]; render(); }
   else if(m.wm==='notice'){ showNotice(m); }
   if(m.toast) toast(m.toast);
@@ -258,7 +260,7 @@ function gateCheck(i){
   if(i===1 && !built) return 'Build the train in the Constructor (Construir máquina) before continuing.';
   return '';
 }
-function go(i){step=i;render();if(i===5)act('validate');}
+function go(i){step=i;render();if(i===ST_VAL)act('validate');}
 
 // ---------------- 1 · Machine ----------------
 function stepMachine(){
@@ -326,7 +328,80 @@ function stepConstructor(){
   bFrame.onload=function(){ if(S.layout&&S.layout.machines&&S.layout.machines.length) bFrame.contentWindow.postMessage({wm:'load',spec:S.layout},'*'); };
 }
 
-// ---------------- 3 · Sensors & layout ----------------
+// ---------------- 3 · Bearings ----------------
+// Un renglón por cojinete del tren. TODO lo que el análisis necesita por cojinete
+// sale de aquí (claro → Shaft Centerline/ε, giro de la sección → Polar/órbita,
+// giro lento → runout). Las sondas se muestran desde Sensors & layout (solo lectura).
+var BTYPES=[['plain','Journal (plain)'],['tilting_pad','Tilting pad'],['rolling','Rolling element'],['bushing','Bushing']];
+var BSRC=[['','No data'],['oem','Drawing / OEM'],['est','Estimated']];
+var selBrg=0;
+function brgList(){S.bearings=S.bearings||[];var n=nBearings();
+  while(S.bearings.length<n){S.bearings.push({n:S.bearings.length+1,equipment:'',type:'plain',journal_mm:0,clearance:0,clearance_unit:'mil',clearance_source:'',rotation:'',rotation_from:'',slow_roll_rpm:0});}
+  return S.bearings;}
+function brgProbes(n){var ys=null,xs=null;S.channels.forEach(function(c){if(c.sensor_type!=='proximity')return;
+  var m=/^(\d+)([XY])/i.exec(disp(c.point_label));if(!m||+m[1]!==+n)return;
+  if(m[2].toUpperCase()==='Y')ys=c;else xs=c;});return {y:ys,x:xs};}
+function brgDraw(b){
+  var W=340,H=300,cx=W/2,cy=H/2+8,R=104,s='',hasC=num(b.clearance)>0,rot=b.rotation||M().rotation||'CCW';
+  s+='<circle cx="'+cx+'" cy="'+cy+'" r="'+R+'" fill="none" stroke="var(--ink)" stroke-width="2"'+(hasC?'':' stroke-dasharray="6 5" opacity=".55"')+'/>';
+  s+='<circle cx="'+cx+'" cy="'+cy+'" r="'+(R*.95)+'" fill="none" stroke="var(--err)" stroke-dasharray="3 4" opacity=".7"/>';
+  s+='<circle cx="'+cx+'" cy="'+cy+'" r="'+(R*.3)+'" fill="none" stroke="var(--accent)" stroke-dasharray="3 4" opacity=".8"/>';
+  s+='<line x1="'+(cx-R-12)+'" x2="'+(cx+R+12)+'" y1="'+cy+'" y2="'+cy+'" stroke="var(--line)"/><line x1="'+cx+'" x2="'+cx+'" y1="'+(cy-R-12)+'" y2="'+(cy+R+12)+'" stroke="var(--line)"/>';
+  s+='<text x="'+cx+'" y="'+(cy-R-22)+'" text-anchor="middle" font-size="11" fill="var(--mute)">TDC 0°</text>';
+  s+='<text x="'+(cx+R*.3+5)+'" y="'+(cy-4)+'" font-size="10.5" fill="var(--accent)">ε 0.30</text>';
+  s+='<circle cx="'+cx+'" cy="'+(cy+R*.86)+'" r="6" fill="none" stroke="var(--warn)" stroke-width="2"/><text x="'+(cx+11)+'" y="'+(cy+R*.86+4)+'" font-size="10.5" fill="var(--warn)">rest</text>';
+  var ar=rot==='CW'?1:-1,a0=-Math.PI/2-.55*ar,a1=-Math.PI/2+.55*ar,rr=R+22;
+  s+='<path d="M '+(cx+rr*Math.cos(a0))+' '+(cy+rr*Math.sin(a0))+' A '+rr+' '+rr+' 0 0 '+(rot==='CW'?1:0)+' '+(cx+rr*Math.cos(a1))+' '+(cy+rr*Math.sin(a1))+'" fill="none" stroke="var(--mute)" stroke-width="1.6" marker-end="url(#bah)"/>';
+  var p=brgProbes(b.n);
+  [[p.y,-1],[p.x,1]].forEach(function(q){var c=q[0];if(!c)return;var side=(c.side||(q[1]<0?'L':'R'))==='L'?-1:1,a=(c.angle_deg||0)*Math.PI/180,ux=side*Math.sin(a),uy=-Math.cos(a),r1=R+8,r2=R+38;
+    s+='<line x1="'+(cx+ux*r1)+'" y1="'+(cy+uy*r1)+'" x2="'+(cx+ux*r2)+'" y2="'+(cy+uy*r2)+'" stroke="var(--c-prox)" stroke-width="9" stroke-linecap="round"/>';
+    s+='<circle cx="'+(cx+ux*(R-2))+'" cy="'+(cy+uy*(R-2))+'" r="5.5" fill="var(--warn)"/>';
+    s+='<text x="'+(cx+ux*(r2+6))+'" y="'+(cy+uy*(r2+6)+4)+'" text-anchor="'+(side>0?'start':'end')+'" font-size="11.5" fill="var(--ink)">'+esc(disp(c.point_label))+' '+(c.angle_deg||0)+'°'+(side>0?'R':'L')+'</text>';});
+  return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;max-width:420px;height:auto;font-family:var(--f-mono)"><defs><marker id="bah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker></defs>'+s+'</svg>';
+}
+function stepBearings(){
+  var B=brgList(), rotM=M().rotation||'CCW';
+  if(!B.length){$('main').innerHTML='<div class="hint">Build the train in the Constructor first — it defines how many bearings the machine has.</div>';return;}
+  if(selBrg>=B.length)selBrg=0;
+  var rows=B.map(function(b,i){var p=brgProbes(b.n);
+    var pr=(p.y||p.x)?[p.y,p.x].filter(Boolean).map(function(c){return esc(disp(c.point_label))+' '+(c.angle_deg||0)+'°'+(c.side||(/Y/i.test(c.point_label)?'L':'R'));}).join(' · '):'<span style="color:var(--dim)">— no X/Y pair</span>';
+    return '<tr data-i="'+i+'"'+(i===selBrg?' class="sel"':'')+'><td class="lbl">'+b.n+'</td>'+
+      '<td>'+inp('bEq'+i,b.equipment,'text','placeholder="equipment" style="width:150px"')+'</td>'+
+      '<td>'+sel('bTy'+i,BTYPES,b.type||'plain')+'</td>'+
+      '<td>'+inp('bD'+i,b.journal_mm||'','number','min="0" step="0.1" placeholder="—" style="width:84px"')+' mm</td>'+
+      '<td>'+inp('bC'+i,b.clearance||'','number','min="0" step="0.01" placeholder="—" style="width:84px"')+' '+sel('bCu'+i,[['mil','mil'],['µm','µm']],b.clearance_unit||'mil')+'</td>'+
+      '<td>'+sel('bS'+i,BSRC,b.clearance_source||'')+'</td>'+
+      '<td>'+sel('bR'+i,[['','= machine ('+rotM+')'],['CW','CW'],['CCW','CCW']],b.rotation||'')+' '+inp('bRf'+i,b.rotation_from,'text','placeholder="viewed from" style="width:110px"')+'</td>'+
+      '<td>'+inp('bSr'+i,b.slow_roll_rpm||'','number','min="0" step="10" placeholder="auto" style="width:80px"')+' rpm</td>'+
+      '<td style="font-family:var(--f-mono);font-size:12px">'+pr+'</td></tr>';}).join('');
+  var miss=B.filter(function(b){return !(num(b.clearance)>0);}).length;
+  var b=B[selBrg];
+  $('main').innerHTML='<div class="sub">Bearings · one row per bearing of the train</div>'+
+   '<div class="hint">Clearance, journal, rotation per section and slow-roll speed are stored with the machine. Rotordynamics, Live and the reports read them from here. Probes come from Sensors &amp; layout.</div>'+
+   '<div class="tbl pick"><table><thead><tr><th>#</th><th>Equipment</th><th>Type</th><th>Journal Ø</th><th>Diametral clearance</th><th>Clearance source</th><th>Rotation (viewed from)</th><th>Slow roll</th><th>Probes</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+   (miss?'<div class="hint" style="border-left:3px solid var(--warn);padding-left:10px;margin-top:10px">'+miss+' bearing(s) without clearance: Shaft Centerline will not compute ε until it is set. You can estimate it from the journal Ø (2.0 mils/in) — it stays marked Estimated. <button class="btn sm ghost" id="bEst">Estimate from Ø</button></div>'
+       :'<div class="hint" style="margin-top:10px">All bearings have a clearance. Estimated values are flagged in Shaft Centerline and reports.</div>')+
+   '<div class="split" style="margin-top:12px"><div style="text-align:center">'+brgDraw(b)+'</div>'+
+   '<div class="hint"><b>Bearing '+b.n+(b.equipment?' · '+esc(b.equipment):'')+'</b><br>'+
+   (num(b.clearance)>0?'Diametral clearance '+b.clearance+' '+esc(b.clearance_unit||'mil')+' · radius '+(num(b.clearance)/2).toFixed((b.clearance_unit||'mil')==='mil'?2:0)+' '+esc(b.clearance_unit||'mil')+(b.clearance_source==='est'?' · ESTIMATED':''):'Clearance not set')+
+   '<br>Rotation '+(b.rotation||rotM)+(b.rotation_from?' viewed from '+esc(b.rotation_from):'')+' · slow roll '+(num(b.slow_roll_rpm)>0?b.slow_roll_rpm+' rpm':'auto')+
+   '<br><br><b>Where it is used</b><br>Clearance → Shaft Centerline (clearance circle, eccentricity ε)<br>Journal Ø → estimate the clearance when there is no drawing<br>Rotation → Polar and orbit (phase lag counted against rotation)<br>Slow roll → runout compensation in Bode / Polar</div></div>';
+  B.forEach(function(r,i){
+    bindv('bEq'+i,function(v){r.equipment=v;});bindv('bTy'+i,function(v){r.type=v;});
+    bindv('bD'+i,function(v){r.journal_mm=v;},true);
+    bindv('bC'+i,function(v){r.clearance=v;if(v>0&&!r.clearance_source)r.clearance_source='oem';if(!(v>0))r.clearance_source='';stepBearings();},true);
+    bindv('bCu'+i,function(v){r.clearance_unit=v;});bindv('bS'+i,function(v){r.clearance_source=v;});
+    bindv('bR'+i,function(v){r.rotation=v;stepBearings();});bindv('bRf'+i,function(v){r.rotation_from=v;});
+    bindv('bSr'+i,function(v){r.slow_roll_rpm=v;},true);
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('#main tbody tr'),function(tr){
+    tr.addEventListener('click',function(e){if(e.target.closest('input,select'))return;selBrg=+tr.dataset.i;stepBearings();});});
+  on('bEst','click',function(){var k=0;B.forEach(function(r){if(!(num(r.clearance)>0)&&num(r.journal_mm)>0){var mils=2.0*num(r.journal_mm)/25.4;
+      r.clearance=(r.clearance_unit||'mil')==='mil'?+mils.toFixed(2):+(mils*25.4).toFixed(0);r.clearance_source='est';k++;}});
+    if(!k)toast('Enter the journal Ø first — the estimate uses 2.0 mils per inch of diameter');else{toast(k+' clearance(s) estimated — marked Estimated');changed();}stepBearings();});
+}
+
+// ---------------- 4 · Sensors & layout ----------------
 function nextBnc(){return S.channels.reduce(function(m,c){return Math.max(m,c.bnc_port||0);},0)+1;}
 function newChannel(label,type){var d=D.types[type]||{};return {bnc_port:nextBnc(),point_label:label,plane:1,sensor_type:type,
   sensitivity_mv_per_eu:d.sens||100,unit_native:d.unit||'',coupling:d.coupling||'AC',angle_deg:0,side:'',alarm:d.alarm||0,danger:d.danger||0,
@@ -353,7 +428,7 @@ function stepSensors(){
   });
   Array.prototype.forEach.call(document.querySelectorAll('#main tbody tr'),function(tr){
     tr.addEventListener('click',function(e){if(e.target.closest('input,select'))return;selCh=+tr.dataset.i;stepSensors();});
-    tr.addEventListener('dblclick',function(){selCh=+tr.dataset.i;go(3);});
+    tr.addEventListener('dblclick',function(){selCh=+tr.dataset.i;go(ST_CH);});
   });
   bindAuxEditor();
   on('sAdd','click',function(){var c=newChannel('P'+(S.channels.length+1),'accelerometer');S.channels.push(c);selCh=S.channels.length-1;changed();stepSensors();});
@@ -554,11 +629,11 @@ function stepSummary(){
 // ---------------- action bar (only the destination differs per host) ----------------
 function renderActions(){
   if(!S){$('actions').innerHTML='';return;}
-  var last=step>=6, nv=(V.length?V[0].v:0)+1, errs=(FIND||[]).filter(function(x){return x.level==='error';}).length;
+  var last=step>=ST_LAST, nv=(V.length?V[0].v:0)+1, errs=(FIND||[]).filter(function(x){return x.level==='error';}).length;
   // Campo: máximo 3 botones, UNA acción principal (Continuar mientras se arma la
   // máquina, Medir cuando está completa). Los cambios se aplican solos; exportar /
   // importar archivo vive en el menú File.
-  var ready=unlocked>=6, h='<span class="sp"></span>';
+  var ready=unlocked>=ST_LAST, h='<span class="sp"></span>';
   if(HOST==='field'){
     if(ready) h+='<button class="btn ghost" id="aSave2" title="Saves on this PC and in Watermelon System (uploads later if offline)">Guardar</button>';
     if(!last) h+='<button class="btn '+(ready?'':'next')+'" id="aNext">Continuar →</button>';
@@ -582,7 +657,7 @@ function refreshTop(){
 }
 function render(){
   if(!S)return;bFrame=null;vFrame=null;renderRail();refreshTop();
-  [stepMachine,stepConstructor,stepSensors,stepChannel,stepAcq,stepValidation,stepSummary][step]();
+  [stepMachine,stepConstructor,stepBearings,stepSensors,stepChannel,stepAcq,stepValidation,stepSummary][step]();
   renderActions();
 }
 send({wm:'ready'});
