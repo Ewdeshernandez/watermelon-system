@@ -58,6 +58,69 @@ _CFG_ANG_CACHE: dict = {}          # iid → (timestamp, {cojinete: (ang_x, ang_
 _CFG_ANG_TTL = 300.0
 
 
+_CFG_SETUP_CACHE: dict = {}        # iid → (timestamp, AcqSetup|None)
+
+
+def config_setup(iid):
+    """Configuración publicada de la máquina en Machines (AcqSetup) o None. Caché 5 min."""
+    import time as _t
+    if not iid:
+        return None
+    hit = _CFG_SETUP_CACHE.get(iid)
+    if hit and _t.time() - hit[0] < _CFG_ANG_TTL:
+        return hit[1]
+    setup = None
+    try:
+        from core.remote_monitoring.config import find_setup_cloud_by_instance
+        setup = (find_setup_cloud_by_instance(str(iid)) or {}).get("setup")
+    except Exception:  # noqa: BLE001
+        setup = None
+    _CFG_SETUP_CACHE[iid] = (_t.time(), setup)
+    return setup
+
+
+def bearing_info(bid, iid=None):
+    """Datos del cojinete `bid` desde Machines (paso Bearings): BearingRow o None."""
+    setup = config_setup(iid) if iid else None
+    for b in (getattr(setup, "bearings", None) or []):
+        if str(getattr(b, "n", "")) == str(bid):
+            return b
+    return None
+
+
+def bearing_clearance(bid, iid=None, unit: str = "µm"):
+    """(claro diametral en `unit`, fuente 'oem'|'est') desde Machines, o None."""
+    b = bearing_info(bid, iid)
+    if b is None or not (float(getattr(b, "clearance", 0) or 0) > 0):
+        return None
+    v = float(b.clearance)
+    cu = (getattr(b, "clearance_unit", "") or "mil").strip()
+    if cu == "mil" and unit != "mil":
+        v *= 25.4
+    elif cu != "mil" and unit == "mil":
+        v /= 25.4
+    return v, (getattr(b, "clearance_source", "") or "oem")
+
+
+def bearing_rotation(bid, iid=None) -> Optional[str]:
+    """Giro de la sección del cojinete (CW/CCW) desde Machines; si el cojinete no
+    tiene uno propio, el de la máquina. None si no hay configuración."""
+    setup = config_setup(iid) if iid else None
+    if setup is None:
+        return None
+    b = bearing_info(bid, iid)
+    r = (getattr(b, "rotation", "") or "").upper() if b is not None else ""
+    if r in ("CW", "CCW"):
+        return r
+    r = (getattr(setup.machine, "rotation", "") or "").upper()
+    return r if r in ("CW", "CCW") else None
+
+
+def bearing_slow_roll(bid, iid=None) -> float:
+    b = bearing_info(bid, iid)
+    return float(getattr(b, "slow_roll_rpm", 0) or 0) if b is not None else 0.0
+
+
 def config_probe_angles(iid) -> dict:
     """Ángulos de montaje de las sondas de proximidad DESDE MACHINES (configuración
     de la máquina): {nº cojinete: (ang_x, ang_y)}. Convención Bently: 0° = arriba,
@@ -71,9 +134,7 @@ def config_probe_angles(iid) -> dict:
     out: dict = {}
     try:
         from core.analysis.model import _bearing_axis
-        from core.remote_monitoring.config import find_setup_cloud_by_instance
-        row = find_setup_cloud_by_instance(str(iid))
-        setup = (row or {}).get("setup")
+        setup = config_setup(iid)
         acc: dict = {}
         for ch in (getattr(setup, "channels", None) or []):
             if (getattr(ch, "sensor_type", "") or "").lower() != "proximity":

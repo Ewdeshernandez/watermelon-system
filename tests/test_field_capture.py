@@ -87,7 +87,7 @@ def test_probe_angles_come_from_machines_config(monkeypatch):
                          NS(point_label="1X_D", sensor_type="proximity", angle_deg=45.0, plane=1),
                          NS(point_label="KPH", sensor_type="keyphasor", angle_deg=90.0, plane=0)])
     monkeypatch.setattr(C, "find_setup_cloud_by_instance", lambda iid, client=None: {"setup": setup})
-    RF._CFG_ANG_CACHE.clear()
+    RF._CFG_ANG_CACHE.clear(); RF._CFG_SETUP_CACHE.clear()
     assert RF.probe_angles("1", iid="rk") == (45.0, 45.0, "Machines")      # no la tabla del SGT-300
     assert RF.probe_angles("1")[:2] == (135.0, 135.0)                       # sin máquina → respaldo
-    RF._CFG_ANG_CACHE.clear()
+    RF._CFG_ANG_CACHE.clear(); RF._CFG_SETUP_CACHE.clear()

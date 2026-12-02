@@ -905,6 +905,13 @@ def _polar_orientation(iid, slab):
                 ccw = (_sec == "CCW")
     except Exception:  # noqa: BLE001
         pass
+    try:                                    # PRIORIDAD: giro del cojinete en Machines
+        from core.rd_figures import bearing_rotation as _brot  # noqa: PLC0415
+        _mr = _brot(bid, iid)
+        if _mr:
+            ccw = (_mr == "CCW")
+    except Exception:  # noqa: BLE001
+        pass
     return rot0, ("clockwise" if ccw else "counterclockwise"), axis, pang, ccw
 
 
@@ -1604,10 +1611,19 @@ def _sweep_controls(sw, key):
         _srvec = None
         if comp:
             _smin, _smax = float(np.nanmin(rpm)), float(np.nanmax(rpm))
+            _sr_lo = float(round(_smin))
+            _sr_hi = float(round(_smin + 0.20 * (_smax - _smin)))
+            _sr_def = float(round(_smin + 0.05 * (_smax - _smin)))
+            try:                            # giro lento del cojinete en Machines
+                from core.rd_figures import bearing_slow_roll as _bsr  # noqa: PLC0415
+                _msr = _bsr(_bearing_id(sw.label), cur_iid)
+                if _msr > 0:
+                    _sr_hi = max(_sr_hi, float(round(_msr)))
+                    _sr_def = min(max(float(round(_msr)), _sr_lo), _sr_hi)
+            except Exception:  # noqa: BLE001
+                pass
             sr_thr = st.slider("Velocidad de giro lento (rpm)",
-                               min_value=float(round(_smin)),
-                               max_value=float(round(_smin + 0.20 * (_smax - _smin))),
-                               value=float(round(_smin + 0.05 * (_smax - _smin))),
+                               min_value=_sr_lo, max_value=_sr_hi, value=_sr_def,
                                step=10.0, key=f"{_sk}_srt")
             amp_c, phase_c, _sm, _sa, _sn = _runout_comp(rpm, sw.amp, sw.phase, sr_thr)
             _srvec = {"mag": _sm, "ang": _sa, "n": _sn, "thr": float(sr_thr),
@@ -1635,6 +1651,13 @@ def _sweep_controls(sw, key):
                 _sec_rot = _rd if _bsec in {"1", "2", "3"} else _rv
                 if _sec_rot in ("CW", "CCW"):
                     _def_ccw = (_sec_rot == "CCW")
+        except Exception:  # noqa: BLE001
+            pass
+        try:                                # PRIORIDAD: giro del cojinete en Machines
+            from core.rd_figures import bearing_rotation as _brot  # noqa: PLC0415
+            _mr = _brot(_bsec, cur_iid)
+            if _mr:
+                _def_ccw = (_mr == "CCW")
         except Exception:  # noqa: BLE001
             pass
         _rot_opt = st.selectbox(
@@ -3027,6 +3050,11 @@ elif view == "Shaft Centerline":
         _is_sgt = "sgt300" in re.sub(r"[^a-z0-9]", "", str(cur_iid or cur_asset or "").lower())
         _oem_clr = _SGT300_CLEARANCE_UM.get(_bn) if _is_sgt else None
         _est_clr = (None if _oem_clr is not None else _SGT300_CLEARANCE_EST_UM.get(_bn)) if _is_sgt else None
+        # Claro desde MACHINES (paso Bearings) — tiene prioridad sobre cualquier tabla.
+        from core.rd_figures import bearing_clearance as _bclr
+        _mcl = _bclr(_bn, cur_iid, unit=_gu)
+        if _mcl is not None:
+            _oem_clr = _est_clr = None
         _ntot = int(_rawx.size)
 
         def _fmt_ts(ts):  # "7/4/2026 10:09:04 PM" → "7/4/2026 10:09 PM"
@@ -3089,7 +3117,8 @@ elif view == "Shaft Centerline":
             # --- claro diametral ---
             _rise0 = float(np.nanmax(np.hypot(_rawx - _ox, _rawy - _oy))) if _rawx.size else 100.0
             _auto_clr = float(round(max(_rise0 * _gf * 2.2, 100.0) / 10) * 10) / _gf
-            _pre_clr = _oem_clr if _oem_clr is not None else _est_clr
+            _pre_clr = (_mcl[0] if _mcl is not None else
+                        (_oem_clr if _oem_clr is not None else _est_clr))
             clr = st.number_input(f"Claro diametral del cojinete ({_gu})",
                                   value=_pre_clr if _pre_clr is not None else _auto_clr,
                                   step=(0.5 if _gu == "mil" else 10.0),
@@ -3097,7 +3126,20 @@ elif view == "Shaft Centerline":
                                        "OEM SGT-300: coj 1 (Inlet)=152, 2 (CT)=317, "
                                        "4 (gearbox L.S. Ø9\" crown)=305 µm. "
                                        "Gen (Ø8\") estimado ≈406 µm (2.0 mils/in).")
-            if _oem_clr is not None:
+            # Sin claro configurado (ni tabla) y sin que el usuario lo escriba → NO se
+            # calcula ε (antes se estimaba y podía marcar «contacto» falso).
+            _no_clr = (_mcl is None and _oem_clr is None and _est_clr is None
+                       and abs(float(clr) - float(_auto_clr)) < 1e-9)
+            if _mcl is not None:
+                st.caption(f"⬤ Claro desde Machines · cojinete {_bn}: {_mcl[0]:.{_dp}f} {_gu} diametral · "
+                           f"radio {_mcl[0] / 2:.{_dp}f} {_gu}"
+                           + (" · ESTIMADO" if _mcl[1] == "est" else " · plano / OEM") + ".")
+            elif _no_clr:
+                st.caption("⬤ Sin claro en Machines → ε no se calcula. Configúralo en "
+                           "Machines → Bearings (el valor de arriba solo dibuja la escala).")
+            if _mcl is not None:
+                pass
+            elif _oem_clr is not None:
                 _src = ("plano gearbox, crown diametral" if _bn == "4"
                         else "dossier SGT-300")
                 st.caption(f"⬤ Claro OEM ({_src}) cojinete {_bn}: {_oem_clr:.0f} {_gu} "
@@ -3130,6 +3172,8 @@ elif view == "Shaft Centerline":
             eps = min(eps, 1.2)
             _rise = float(_V[_iop])  # ascenso neto desde el fondo
             status, color = _ecc_status(eps)
+            if locals().get("_no_clr"):
+                status, color = "SIN CLARO · MACHINES", "#94a3b8"
             # ángulo de actitud: desde la carga (vertical abajo) a la línea centro→muñón
             _emag = float(np.hypot(gx_op, gy_op))
             _att = float(np.degrees(np.arccos(max(-1.0, min(1.0, -gy_op / _emag))))) if _emag > 1e-6 else 0.0
@@ -3282,7 +3326,7 @@ elif view == "Shaft Centerline":
             _chips = (
                 f"<div class='sc-bar'>"
                 f"<span class='sc-badge' style='background:{color}'>{status}</span>"
-                f"<span class='sc-pill'>ε <b>{eps:.2f}</b></span>"
+                f"<span class='sc-pill'>ε <b>{('—' if _no_clr else format(eps, '.2f'))}</b></span>"
                 f"<span class='sc-pill' style='border-color:{_attf}44'>actitud "
                 f"<b>{_att:.0f}°</b> {_side}</span>"
                 f"<span class='sc-pill'>ascenso <b>{_rise:.{_dp}f} {_gu}</b></span>"

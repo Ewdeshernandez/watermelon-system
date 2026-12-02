@@ -3,7 +3,7 @@ pages/00_Machines.py
 ====================
 
 **Machines** — configuración ÚNICA de máquina. La pantalla es
-`native/field_ui/config.html`: el MISMO archivo de 7 pasos que usa el campo
+`native/field_ui/config.html`: el MISMO archivo de 8 pasos que usa el campo
 (Machine · Constructor · Sensors & layout · Channel editor · Acquisition ·
 Validation · Summary). Aquí solo se hace de HOST: carga/guarda en la nube,
 valida en Python y publica. La lógica vive en core.remote_monitoring.config_bridge.
@@ -35,7 +35,7 @@ from core.ui_theme import apply_watermelon_page_style, page_header  # noqa: E402
 
 apply_watermelon_page_style()
 page_header("Machines",
-            subtitle="One configuration per machine — the same 7 steps as the field app. "
+            subtitle="One configuration per machine — the same 8 steps as the field app. "
                      "Versioned in the cloud and published to online nodes.")
 
 USER = ""
@@ -113,6 +113,8 @@ if "mc_nonce" not in SS:
     _init_for(first, fleet, step=0 if first else None)
 
 # ---------------------------------------------------------------------
+from core.remote_monitoring.config_bridge import LAST_STEP as _LAST_STEP  # noqa: E402
+
 # Componente (config.html) + acciones
 # ---------------------------------------------------------------------
 val = machine_config(SS.get("mc_msgs", []), nonce=str(SS.get("mc_nonce", 0)), key="mc_cfg")
@@ -202,7 +204,7 @@ if val and val.get("ts") and val["ts"] != SS.get("mc_last_ts"):
         pr = sv.publish(sid, ver, by=USER)
         if pr.get("ok") and row:
             setup = setup_from_dict(row["spec"])
-            _init_for(sid, _fleet(), step=6, setup=setup,
+            _init_for(sid, _fleet(), step=_LAST_STEP, setup=setup,
                       toast=f"Published v{ver}" + _sync_live(setup))
         elif pr.get("conflict") and row:
             # Borrador que no parte de la publicada (p. ej. subido desde campo con una

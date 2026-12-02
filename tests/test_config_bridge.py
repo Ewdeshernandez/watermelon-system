@@ -21,7 +21,7 @@ def test_init_blank_is_locked_and_built_is_open():
     assert set(m["defaults"]["types"]) == {"proximity", "velometer", "accelerometer", "keyphasor"}
     _, s = _sgt()
     m2 = cb.init_message(s, host="web", library=[], versions=[])
-    assert m2["unlocked"] == 6 and m2["built"] is True
+    assert m2["unlocked"] == cb.LAST_STEP == 7 and m2["built"] is True   # + paso Bearings
     assert m2["setup"]["measure_band"]["prox"] == [1.0, 1000.0]
 
 

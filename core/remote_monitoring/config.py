@@ -226,6 +226,24 @@ def default_acq_for_type(sensor_type: str) -> "AcquisitionParams":
 
 
 @dataclass
+class BearingRow:
+    """Datos de UN cojinete del tren (paso «Bearings» de Machines). Fuente única de
+    todo lo que el análisis necesita por cojinete: claro (Shaft Centerline / ε),
+    muñón (estimar claro), tipo, giro de su sección (Polar / órbita) y giro lento
+    (compensación de runout). Las sondas NO van aquí: salen de los canales."""
+    n: int = 1                       # nº de cojinete en el tren (1..N)
+    equipment: str = ""              # equipo/sección (ej. "Turbina · Inlet")
+    type: str = "plain"              # plain | tilting_pad | rolling | bushing
+    journal_mm: float = 0.0          # Ø del muñón (mm); 0 = sin dato
+    clearance: float = 0.0           # claro DIAMETRAL; 0 = sin dato
+    clearance_unit: str = "mil"      # mil | µm
+    clearance_source: str = ""       # oem | est | "" (sin dato)
+    rotation: str = ""               # CW | CCW | "" (= giro de la máquina)
+    rotation_from: str = ""          # desde dónde se mira el giro (ej. "admisión", "motor")
+    slow_roll_rpm: float = 0.0       # velocidad de giro lento para runout; 0 = auto
+
+
+@dataclass
 class AcqSetup:
     machine: MachineConfig = field(default_factory=MachineConfig)
     channels: List[ChannelRow] = field(default_factory=list)
@@ -251,6 +269,8 @@ class AcqSetup:
     sampling_hz: float = 0.0       # muestreo DAQ por canal (0 = auto por RPM)
     # Banda de MEDICIÓN del Direct por familia (prox/vel/accel) → [fmin, fmax] Hz.
     measure_band: Dict[str, List[float]] = field(default_factory=dict)
+    # Datos por cojinete (paso «Bearings»). Vacío = sin datos de cojinetes.
+    bearings: List[BearingRow] = field(default_factory=list)
 
     def keyphasor_row(self) -> Optional[ChannelRow]:
         for ch in self.channels:
@@ -620,7 +640,8 @@ def setup_to_dict(setup: "AcqSetup") -> Dict[str, Any]:
             "layout": dict(setup.layout or {}),
             "op_mode": setup.op_mode,
             "sampling_hz": float(setup.sampling_hz or 0.0),
-            "measure_band": {k: list(v) for k, v in (setup.measure_band or {}).items()}}
+            "measure_band": {k: list(v) for k, v in (setup.measure_band or {}).items()},
+            "bearings": [asdict(b) for b in (setup.bearings or [])]}
 
 
 def setup_from_dict(data: Dict[str, Any]) -> "AcqSetup":
@@ -642,7 +663,9 @@ def setup_from_dict(data: Dict[str, Any]) -> "AcqSetup":
                     op_mode=str(data.get("op_mode") or "estable"),
                     sampling_hz=float(data.get("sampling_hz") or 0.0),
                     measure_band={k: [float(x) for x in v][:2]
-                                  for k, v in (data.get("measure_band") or {}).items()})
+                                  for k, v in (data.get("measure_band") or {}).items()},
+                    bearings=[BearingRow(**_filter_fields(BearingRow, b))
+                              for b in (data.get("bearings") or []) if isinstance(b, dict)])
 
 
 def _rm_client():
