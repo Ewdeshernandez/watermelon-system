@@ -3427,23 +3427,26 @@ elif view == "Shaft Centerline":
             # --- orientación física: sondas por cojinete → marco máquina (H der+, V arriba+) ---
             _H0, _V0 = _gap_to_vh(_dgx, _dgy, _angx_sc, _angy_sc)
             # signo global: a velocidad el muñón SUBE (Bently 12-10) → V_operación > 0
-            # punto de operación = ÚLTIMA muestra del tramo a velocidad máxima (≥98 %),
-            # no la de rpm máximo: el rpm por vuelta está cuantizado (9901/10000/10101)
-            # y el máximo puede caer en un transitorio al llegar a velocidad.
+            # punto de operación = MEDIANA de todo el tramo a velocidad máxima (≥98 %),
+            # no una muestra suelta: el rpm por vuelta está cuantizado y la última
+            # muestra puede caer en un salto de posición (ráfaga de whip, rotor kit
+            # 14:15 → H +2 mil en el último segundo).
             if _sp.size and np.isfinite(_sp).any():
                 _hi_sp = np.flatnonzero(_sp >= 0.98 * float(np.nanmax(_sp)))
-                _iop = int(_hi_sp[-1]) if _hi_sp.size else int(np.nanargmax(_sp))
+                if not _hi_sp.size:
+                    _hi_sp = np.array([int(np.nanargmax(_sp))])
             else:
-                _iop = _H0.size - 1
-            _sgn = -1.0 if _V0[_iop] < 0 else 1.0
+                _hi_sp = np.array([_H0.size - 1])
+            _Hop0 = float(np.median(_H0[_hi_sp])); _Vop0 = float(np.median(_V0[_hi_sp]))
+            _sgn = -1.0 if _Vop0 < 0 else 1.0
             _H, _V = _sgn * _H0, _sgn * _V0
             # posición del muñón EN EL COJINETE: reposo en el fondo (0,−rad)
             _px = _H
             _py = _V - rad
-            gx_op, gy_op = float(_px[_iop]), float(_py[_iop])
+            gx_op, gy_op = _sgn * _Hop0, _sgn * _Vop0 - rad
             eps = float(np.hypot(gx_op, gy_op) / rad) if rad > 0 else 0.0
             eps = min(eps, 1.2)
-            _rise = float(_V[_iop])  # ascenso neto desde el fondo
+            _rise = _sgn * _Vop0  # ascenso neto desde el fondo (mediana estado estable)
             status, color = _ecc_status(eps)
             if locals().get("_no_clr"):
                 status, color = "SIN CLARO · MACHINES", "#94a3b8"

@@ -159,3 +159,15 @@ def test_forward_highspot_recovers_rotor_angle_on_flat_orbit():
         py, px = phase_in_probe_frame(b, -45.0, ccw), phase_in_probe_frame(b, 45.0, ccw)
         d = 1.0 if ccw else -1.0
         assert abs(((-45.0 + d * py) - (45.0 + d * px) + 180) % 360 - 180) < 1e-6
+
+
+def test_direct_smoothing_uses_local_time_window():
+    """Direct no debe aplastar un pico corto a baja rpm (ventana = tiempo local)."""
+    import numpy as np
+    from core.analysis.field_capture import _smooth_local_time
+    rpm = np.r_[np.full(300, 2000.0), np.full(3000, 10000.0)]
+    pp = np.ones(rpm.size); pp[140:160] = 20.0          # pico de 20 vueltas a 2000 rpm
+    out = _smooth_local_time(pp, rpm, 0.5, 8)          # 0.5 s a 2000 rpm ≈ 17 vueltas
+    assert out[150] > 15.0
+    flat = _smooth_local_time(np.ones(100), np.full(100, 10000.0), 0.5, 8)
+    assert np.allclose(flat, 1.0)
