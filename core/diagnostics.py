@@ -406,6 +406,7 @@ def build_polar_diagnostics_rotordyn(
     iso_part: str = "20816-2",
     custom_thresholds: Optional[Tuple[float, float, float]] = None,
     profile_label: Optional[str] = None,
+    critical_measure_raw: bool = False,
 ) -> Dict[str, Any]:
     """
     Builder de narrativa diagnóstica para análisis rpm-amp-phase
@@ -438,7 +439,8 @@ def build_polar_diagnostics_rotordyn(
     amp = np.asarray(amp, dtype=float)
     phase = np.asarray(phase, dtype=float)
 
-    criticals = detect_critical_speeds(rpm=rpm, amp=amp, phase=phase)
+    criticals = detect_critical_speeds(rpm=rpm, amp=amp, phase=phase,
+                                       measure_raw=critical_measure_raw)
 
     # ISO 20816-2 zone para el peak global de la corrida
     peak_amp_csv = float(np.nanmax(amp)) if amp.size else 0.0

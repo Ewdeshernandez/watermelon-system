@@ -679,3 +679,72 @@ __all__ = [
     "CRITICAL_COLOR",
     "CAUTION_COLOR",
 ]
+
+
+def classify_steady_subsync(
+    t, rpm, sub_cpm, sub_amp, x1_amp,
+    first_critical_rpm: Optional[float] = None,
+    *,
+    unit: str = "",
+    rel_threshold: float = 0.15,
+    min_share: float = 0.10,
+) -> Dict[str, Any]:
+    """Clasifica la subsíncrona de TODO el estado estable (bloques de vueltas).
+
+    Curso Bently p.351–362: whip = frecuencia FIJA cerca de la 1ª frecuencia
+    natural (1ª crítica del Bode) con la velocidad por encima de ~2× esa crítica;
+    whirl = sigue ~0.40–0.50X. Un bloque es significativo si su pico subsíncrono
+    ≥ rel_threshold × 1X del bloque. Si < min_share de los bloques lo son → NONE.
+    Intermitente = significativa en < 70 % de los bloques (ráfagas)."""
+    t = np.asarray(t, float); rpm = np.asarray(rpm, float)
+    f = np.asarray(sub_cpm, float); a = np.asarray(sub_amp, float); a1 = np.asarray(x1_amp, float)
+    none = {"classification": "NONE", "status": "", "headline": "", "narrative": ""}
+    if f.size < 3:
+        return none
+    sig = a >= rel_threshold * np.maximum(a1, 1e-9)
+    share = float(sig.mean())
+    if share < min_share:
+        return none
+    fs_ = f[sig]
+    f_med = float(np.median(fs_))
+    r_op = float(np.median(rpm))
+    ratio = f_med / r_op if r_op > 0 else 0.0
+    q1, q3 = np.percentile(fs_, [25, 75])
+    fixed = (q3 - q1) / max(f_med, 1e-9) <= 0.15
+    # ráfagas: inicios de tramos significativos consecutivos
+    # cierre de 1 bloque: un bloque flojo entre dos fuertes es la MISMA ráfaga
+    sc = sig.copy()
+    sc[1:-1] |= sig[:-2] & sig[2:]
+    starts = [i for i in range(sc.size) if sc[i] and (i == 0 or not sc[i - 1])]
+    period = float(np.mean(np.diff(t[starts]))) if len(starts) >= 2 else 0.0
+    intermittent = share < 0.70
+    amax = float(a[sig].max()); amin = float(a.min())
+    pct = float((a[sig] / np.maximum(a1[sig], 1e-9)).max() * 100.0)
+    x1m = float(np.mean(a1))
+    f_lo, f_hi = float(fs_.min()), float(fs_.max())
+    kind = "intermitente" if intermittent else "persistente"
+    u = f" {unit}" if unit else ""
+    burst = f", a ráfagas cada ~{period:.1f} s" if intermittent and period > 0 else ""
+    base = (f"Subsíncrona {'fija ' if fixed else ''}entre {f_lo:.0f} y {f_hi:.0f} cpm{burst}, "
+            f"de {amin:.2f} a {amax:.2f}{u} (hasta ~{pct:.0f} % del 1X). ")
+    crit = float(first_critical_rpm) if first_critical_rpm else 0.0
+    if crit > 0 and fixed and 0.6 <= f_med / crit <= 1.15 and r_op >= 1.8 * crit:
+        cls, status = "WHIP", "WHIP"
+        head = f"Whip {kind} en ≈{f_med:.0f} cpm ({ratio:.2f}X)"
+        narr = (base + f"Frecuencia ≈ {f_med / crit:.2f} × 1ª crítica ({crit:.0f} rpm); velocidad "
+                f"{r_op / crit:.1f}× esa crítica. Coincide con whip de película de fluido "
+                "(curso p.351–362).")
+    elif 0.40 <= ratio <= 0.50:
+        cls, status = "WHIRL", "WHIRL"
+        head = f"Whirl {kind} en ≈{f_med:.0f} cpm ({ratio:.2f}X)"
+        narr = (base + "La frecuencia sigue ~0.40–0.50X: whirl de película de fluido "
+                "(curso p.351–362). Si al subir la velocidad se queda fija en la 1ª crítica, pasa a whip.")
+    else:
+        cls, status = "SUBSYNC", "SUBSÍNCRONA"
+        head = f"Subsíncrona {kind} en ≈{f_med:.0f} cpm ({ratio:.2f}X)"
+        narr = (base + ("Sin 1ª crítica del Bode para compararla. " if crit <= 0 else "")
+                + "Revisar en Cascada si queda fija (frecuencia natural) o sigue la velocidad.")
+    narr += f" 1X promedio {x1m:.2f}{u}; confirmar en Cascada y órbita sin filtro."
+    return {"classification": cls, "status": status, "headline": head, "narrative": narr,
+            "sub_cpm": f_med, "ratio": ratio, "share": share, "period_s": period,
+            "intermittent": intermittent, "fixed": bool(fixed)}
