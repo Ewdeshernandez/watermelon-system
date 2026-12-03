@@ -211,17 +211,35 @@ def fmt_dt(s) -> str:
 
 
 # ---------------------------------------------------------------- onda
+def _inst_unit(u: str) -> str:
+    """Unidad de la señal INSTANTÁNEA: 'mil pp' → 'mil' (pp es de una amplitud)."""
+    u = (u or "").strip()
+    return u[:-3].strip() if u.lower().endswith(" pp") else u
+
+
 def waveform_figure(channels: Sequence, kph: bool = True, title: str = "Forma de onda",
                     h: int = 500, time_label: str = "Tiempo (ms)",
-                    amp_label: str = "Amplitud") -> Tuple[go.Figure, List[list], str]:
+                    amp_label: str = "Amplitud", revs: Optional[int] = None,
+                    filt: str = "Direct") -> Tuple[go.Figure, List[list], str]:
     """Varios canales en el mismo eje de tiempo + marcas de keyphasor (1/vuelta).
+    revs = cuántas vueltas mostrar (None = toda la captura); filt = 'Direct' | '1X'
+    (curso p.33, 205: la onda 1X filtrada al lado de la directa).
     Devuelve (fig, filas [Sensor, pp, RMS, Pico, Crest, RPM], unidad)."""
     from core.waveform_metrics import compute_waveform_metrics
     fig = go.Figure()
     units, rows, tmax, ymax = set(), [], 0.0, 0.0
     for i, ch in enumerate(channels):
-        vv = ch.v
-        t_ms = ch.t * 1000.0 if ch.t.size else np.arange(vv.size) * 1.0
+        vv = np.asarray(ch.v, float)
+        fs_ = float(getattr(ch, "fs_hz", 0) or 0)
+        if filt == "1X" and ch.rpm and fs_ and vv.size > 16:
+            from core.remote_monitoring.field_views import order_filter
+            vv = order_filter(vv - np.nanmean(vv), fs_, float(ch.rpm) / 60.0, 1.0)
+        tt = ch.t if ch.t.size else np.arange(vv.size) / (fs_ or 1.0)
+        if revs and ch.rpm and fs_:
+            n_ = int(round(revs * fs_ * 60.0 / float(ch.rpm)))
+            if 8 < n_ < vv.size:
+                vv, tt = vv[:n_], tt[:n_]
+        t_ms = (tt - tt[0]) * 1000.0 if np.size(tt) else np.arange(vv.size) * 1.0
         if t_ms.size:
             tmax = max(tmax, float(t_ms[-1]))
         vf = vv[np.isfinite(vv)]
@@ -245,12 +263,12 @@ def waveform_figure(channels: Sequence, kph: bool = True, title: str = "Forma de
                                 line=dict(color="white", width=1)),
                     name=f"KPH {ch.label}", showlegend=False, hoverinfo="skip"))
         mx = compute_waveform_metrics(vv) or {}
-        u = ch.unit or ""
-        rows.append([ch.label, f"{mx.get('peak_to_peak', 0):.2f} {u}",
+        u = _inst_unit(ch.unit or "")
+        rows.append([ch.label, f"{mx.get('peak_to_peak', 0):.2f} {u} pp",
                      f"{mx.get('rms', 0):.2f} {u}", f"{mx.get('peak', 0):.2f} {u}",
                      f"{mx.get('crest_factor', 0):.2f}",
                      f"{ch.rpm:,.0f}" if ch.rpm else "—"])
-    wu = next(iter(units)) if len(units) == 1 else "mixto"
+    wu = _inst_unit(next(iter(units))) if len(units) == 1 else "mixto"
     fig = layout(fig, title, h=h)
     ym = ymax * 1.08 if ymax else None
     # X arranca en 0 hasta el fin de la captura; Y centrado en 0 y simétrico.
@@ -422,10 +440,10 @@ def orbit_figure(b, d, R, ang_x, ang_y, fmode, h=560, compact=False,
                            yanchor="bottom", text=d["stamp"], showarrow=False,
                            font=dict(color="#94a3b8", size=10, family="IBM Plex Mono"))
     rng = R * 1.5 if R else None
-    fig.update_xaxes(title=(b.x.unit or "µm") if not compact else "", scaleanchor="y",
+    fig.update_xaxes(title=_inst_unit(b.x.unit or "µm") if not compact else "", scaleanchor="y",
                      scaleratio=1, zeroline=True, zerolinecolor="rgba(120,140,170,.45)",
                      gridcolor=_GRID, range=[-rng, rng] if rng else None)
-    fig.update_yaxes(title=(b.y.unit or "µm") if not compact else "", zeroline=True,
+    fig.update_yaxes(title=_inst_unit(b.y.unit or "µm") if not compact else "", zeroline=True,
                      zerolinecolor="rgba(120,140,170,.45)", gridcolor=_GRID,
                      range=[-rng, rng] if rng else None)
     if title is None:
