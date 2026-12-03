@@ -96,7 +96,19 @@ def pulses(kph: np.ndarray, fs: float, min_rpm: float = 30.0, max_rpm: float = 6
             kept.append(int(r)); last = None
             continue
         kept.append(int(r)); last = g
-    return np.asarray(kept, int)
+    # Inicio de cadena (primer pulso o tras máquina detenida) no tiene intervalo
+    # previo con qué comparar: un rebote del flanco 26 muestras después entraba como
+    # vuelta (38 461 rpm en slow roll) y movía rpm máx/estado estable/cascada. Ningún
+    # rotor cambia su periodo más de 2× en una vuelta → se descarta.
+    kp = np.asarray(kept, int)
+    while kp.size >= 3:
+        g = np.diff(kp)
+        start = np.r_[True, g[:-1] > max_gap]          # g[j] arranca una cadena
+        bad = np.flatnonzero(start & (g < 0.5 * np.r_[g[1:], np.inf]))
+        if bad.size == 0:
+            break
+        kp = np.delete(kp, bad + 1)
+    return kp
 
 
 def _rev_table(p: np.ndarray, fs: float, max_gap_s: float = 2.0):
@@ -417,7 +429,7 @@ def steady_subsync(rec_dir: str, label: str, block_revs: int = 64,
     k, unit = _scale(metas[ci])
     x = X[ci] * k
     st_idx = np.where(rpm >= top_frac * float(rpm.max()))[0]
-    out = {"t": [], "rpm": [], "sub_cpm": [], "sub_amp": [], "x1_amp": [], "unit": unit}
+    out = {"t": [], "rpm": [], "sub_cpm": [], "sub_amp": [], "x1_amp": [], "floor": [], "unit": unit}
     if st_idx.size < block_revs:
         return out
     j0, j1 = int(st_idx[0]), int(st_idx[-1])
@@ -442,4 +454,5 @@ def steady_subsync(rec_dir: str, label: str, block_revs: int = 64,
         out["sub_cpm"].append(float(fr[ks]))
         out["sub_amp"].append(float(mag[ks]))
         out["x1_amp"].append(float(mag[max(0, k1 - 2):k1 + 3].max()))
+        out["floor"].append(float(np.median(mag[m])))          # piso de ruido de la banda
     return out

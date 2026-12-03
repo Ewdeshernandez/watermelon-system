@@ -110,3 +110,16 @@ def test_trends_include_1x_phase_for_apht(tmp_path, monkeypatch):
     assert "1YD 1X fase" in ph and ph["1YD 1X fase"].unit == "°"
     assert 0 <= float(np.nanmin(ph["1YD 1X fase"].values)) and float(np.nanmax(ph["1YD 1X fase"].values)) <= 360
     assert getattr(r.channels[0], "gap_dc", None) is not None    # gap para el Tabular
+
+
+def test_pulses_drop_edge_bounce_at_chain_start():
+    from core.analysis.field_capture import pulses
+    fs = 10000.0
+    k = np.zeros(int(fs * 12))
+    edges = [1000, 1026] + list(range(1026 + 40000, 1026 + 40000 + 6000 * 10, 6000))
+    for e in edges:
+        k[e:e + 20] = -8.0
+    p = pulses(k, fs)
+    assert 1026 not in p.tolist()
+    g = np.diff(p)
+    assert (60 * fs / g[g < 2 * fs]).max() < 200
