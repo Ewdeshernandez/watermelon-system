@@ -169,6 +169,22 @@ def sync_spr(rpm: float, fs: float, base: int = 128, fmax_hz: float = 1000.0) ->
     return int(spr)
 
 
+def _smooth_local_time(vals: np.ndarray, rpm_rev: np.ndarray, seconds: float,
+                       min_revs: int) -> np.ndarray:
+    """Media móvil centrada por vuelta con ventana de `seconds` a la rpm LOCAL
+    (n vueltas = rpm/60·seconds, mínimo `min_revs`). Ventana variable vía cumsum."""
+    v = np.asarray(vals, float); n = v.size
+    if n == 0:
+        return v
+    r = np.nan_to_num(np.asarray(rpm_rev, float), nan=0.0)
+    half = np.maximum(np.round(r / 60.0 * seconds), max(1, int(min_revs))) // 2
+    half = half.astype(int)
+    i = np.arange(n)
+    lo = np.clip(i - half, 0, n - 1); hi = np.clip(i + half, 0, n - 1)
+    cs = np.concatenate([[0.0], np.cumsum(v)])
+    return (cs[hi + 1] - cs[lo]) / (hi - lo + 1)
+
+
 def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int = 128,
           avg_revs: int = 8) -> AnalysisRecord:
     """AnalysisRecord de una captura de campo.
@@ -279,11 +295,12 @@ def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int 
             sweeps.append(Sweep(label=f"{lab} 1X", rpm=rpm_rev.copy(), amp=amp, phase=ph,
                                 unit=unit, source=os.path.basename(rec_dir),
                                 captured_at=t0.isoformat()))
-            # Direct suavizado a ~1 s (el pp de UNA vuelta trae mucho ruido); 1X ya va
-            # promediado vectorialmente; fase 1X para el panel APHT (curso p.71, 94).
-            _k1 = int(max(1, round(float(np.median(rpm_rev)) / 60.0)))
-            _w1 = np.ones(_k1)
-            pp_s = np.convolve(pp, _w1, mode="same") / np.convolve(np.ones(pp.size), _w1, mode="same")
+            # Direct suavizado a ~0.5 s DE TIEMPO a la rpm LOCAL (el pp de UNA vuelta
+            # trae mucho ruido). Antes la ventana era fija en vueltas, calculada a la
+            # rpm MEDIANA (~166 vueltas a 10k) → a 2000 rpm eran 5 s y aplastaba el
+            # pico de la crítica (Direct 9 < 1X 19 mil, imposible). Mínimo = avg_revs
+            # (misma ventana que el 1X). 1X ya va promediado vectorialmente.
+            pp_s = _smooth_local_time(pp, rpm_rev, 0.5, k_avg)
             for var, vals, uu in (("Direct", pp_s, unit), ("1X", amp, unit), ("1X fase", ph, "°")):
                 trends.append(Trend(label=f"{lab} {var}", bearing=brg, axis=ax,
                                     machine=man.get("machine", ""), variable=var, unit=uu,
