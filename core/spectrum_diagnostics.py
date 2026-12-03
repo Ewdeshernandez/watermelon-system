@@ -686,7 +686,9 @@ def classify_steady_subsync(
     first_critical_rpm: Optional[float] = None,
     *,
     unit: str = "",
+    floor=None,
     rel_threshold: float = 0.15,
+    min_snr: float = 5.0,
     min_share: float = 0.10,
 ) -> Dict[str, Any]:
     """Clasifica la subsíncrona de TODO el estado estable (bloques de vueltas).
@@ -702,6 +704,8 @@ def classify_steady_subsync(
     if f.size < 3:
         return none
     sig = a >= rel_threshold * np.maximum(a1, 1e-9)
+    if floor is not None and len(floor) == a.size:     # y por encima del piso de ruido
+        sig &= a >= min_snr * np.maximum(np.asarray(floor, float), 1e-12)
     share = float(sig.mean())
     if share < min_share:
         return none

@@ -2804,7 +2804,8 @@ elif view == "Espectro":
                             _subd = classify_steady_subsync(
                                 _subs["t"], _subs["rpm"], _subs["sub_cpm"], _subs["sub_amp"],
                                 _subs["x1_amp"], first_critical_rpm=_first_critical(
-                                    getattr(rec, "sweeps", [])), unit=_subs.get("unit", ""))
+                                    getattr(rec, "sweeps", [])), unit=_subs.get("unit", ""),
+                                floor=_subs.get("floor"))
                     except Exception:  # noqa: BLE001
                         _subd = None
                 if _subd and _subd.get("classification", "NONE") != "NONE":
