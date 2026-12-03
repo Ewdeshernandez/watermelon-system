@@ -3133,10 +3133,12 @@ elif view == "Shaft Centerline":
             if _mcl is not None:
                 st.caption(f"⬤ Claro desde Machines · cojinete {_bn}: {_mcl[0]:.{_dp}f} {_gu} diametral · "
                            f"radio {_mcl[0] / 2:.{_dp}f} {_gu}"
-                           + (" · ESTIMADO" if _mcl[1] == "est" else " · plano / OEM") + ".")
+                           + {"drawing": " · plano / dossier", "measured": " · medido (cojinete − eje)",
+                              "recommended": " · RECOMENDADO por regla (Ø eje × mil/in)",
+                              "manual": " · manual / estimado"}.get(_mcl[1], "") + ".")
             elif _no_clr:
-                st.caption("⬤ Sin claro en Machines → ε no se calcula. Configúralo en "
-                           "Machines → Bearings (el valor de arriba solo dibuja la escala).")
+                st.caption("⬤ Sin claro en Machines → ε no se calcula. En Machines → Bearings "
+                           "escribe el Ø del eje (el claro sale solo). El valor de arriba solo dibuja la escala.")
             if _mcl is not None:
                 pass
             elif _oem_clr is not None:

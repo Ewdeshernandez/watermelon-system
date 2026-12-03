@@ -47,11 +47,26 @@ def test_analysis_reads_bearing_data_from_machines(monkeypatch):
     monkeypatch.setattr(C, "find_setup_cloud_by_instance", lambda iid, client=None: {"setup": s})
     RF._CFG_SETUP_CACHE.clear(); RF._CFG_ANG_CACHE.clear()
     v, src = RF.bearing_clearance("1", "rk", unit="µm")
-    assert abs(v - 152.4) < 1e-6 and src == "est"
-    assert RF.bearing_clearance("1", "rk", unit="mil")[0] == 6.0
-    assert RF.bearing_clearance("2", "rk") is None                  # sin dato → None (no inventar)
+    assert abs(v - 152.4) < 1e-6 and src == "manual"            # escrito a mano (estimado)
+    assert abs(RF.bearing_clearance("1", "rk", unit="mil")[0] - 6.0) < 1e-9
+    assert RF.bearing_clearance("2", "rk") is None                  # sin Ø eje ni claro → None
     assert RF.bearing_rotation("1", "rk") == "CW"                   # el del cojinete
     assert RF.bearing_rotation("2", "rk") is None                   # sin giro propio → no inventa
     assert RF.bearing_rotation("2", "rk", inherit=True) == "CCW"    # opcional: el de la máquina
     assert RF.bearing_slow_roll("1", "rk") == 350
     RF._CFG_SETUP_CACHE.clear(); RF._CFG_ANG_CACHE.clear()
+
+
+def test_clearance_comes_out_by_itself():
+    # solo eje → recomendado por regla del tipo (Ø en pulgadas × mil/in)
+    c = BearingRow(journal_mm=100.0).effective_clearance()
+    assert c["src"] == "recommended" and abs(c["um"] - 125.0) < 1e-6 and (c["lo"], c["hi"]) == (100.0, 150.0)
+    assert abs(BearingRow(journal_mm=100.0, type="tilting_pad").effective_clearance()["um"] - 150.0) < 1e-6
+    # eje + cojinete → medido (exacto)
+    m = BearingRow(journal_mm=100.0, bore_mm=100.152).effective_clearance()
+    assert m["src"] == "measured" and abs(m["um"] - 152.0) < 1e-6
+    # plano escrito → manda sobre todo
+    d = BearingRow(journal_mm=100.0, bore_mm=100.5, clearance=152, clearance_source="plano").effective_clearance()
+    assert d == {"um": 152.0, "src": "drawing"}
+    assert BearingRow().effective_clearance() is None             # sin datos → no inventa
+    assert BearingRow(journal_mm=10, type="rolling").effective_clearance()["ratio"] == 1.25   # tipo viejo → buje
