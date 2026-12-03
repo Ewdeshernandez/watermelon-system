@@ -75,6 +75,12 @@ def _field_cascade(rec_dir, label):
     return cascade(rec_dir, label)
 
 
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _field_subsync(rec_dir, label):
+    from core.analysis.field_capture import steady_subsync
+    return steady_subsync(rec_dir, label)
+
+
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=24)
 def _field_record(rec_dir, t_s):
     from core.analysis.field_capture import build
@@ -170,6 +176,28 @@ def _bin_sweep(rpm, amp, phase, nbins: int = 150):
     return rm, np.abs(zm), (-np.degrees(np.angle(zm))) % 360.0
 
 
+def _first_critical(sweeps) -> float:
+    """1ª crítica de la corrida (la más baja entre los planos 1X): por plano, la
+    crítica más prominente del barrido compensado y promediado por bandas."""
+    from core.rotordynamics import detect_critical_speeds as _dcs1
+    best = []
+    for w in (sweeps or []):
+        try:
+            if "2X" in (getattr(w, "label", "") or "").upper():
+                continue
+            r = np.asarray(w.rpm, float)
+            thr = float(r.min() + 0.05 * (r.max() - r.min()))
+            ac, pc, *_ = _runout_comp(r, w.amp, w.phase, thr)
+            rb, ab, pb = _bin_sweep(r, ac, pc)
+            cs = [c for c in _dcs1(rpm=rb, amp=ab, phase=pb, measure_raw=rb.size < r.size)
+                  if np.isfinite(c.q_factor) and 0 < c.q_factor <= 25]
+            if cs:
+                best.append(float(max(cs, key=lambda c: c.amp_peak).rpm))
+        except Exception:  # noqa: BLE001
+            continue
+    return min(best) if best else 0.0
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def _sweep_diag(rpm_t, amp_t, phase_t, op_rpm, group, mtype, unit, label):
     from core.diagnostics import build_polar_diagnostics_rotordyn
@@ -178,7 +206,9 @@ def _sweep_diag(rpm_t, amp_t, phase_t, op_rpm, group, mtype, unit, label):
         rpm=_rb, amp=_ab,
         phase=_pb, operating_rpm=float(op_rpm),
         machine_group=group, amp_unit=unit, measurement_type=mtype,
-        analysis_label=label)
+        analysis_label=label,
+        # barrido por vuelta ya promediado en bandas → pico y Q sobre la curva real
+        critical_measure_raw=len(_rb) < len(rpm_t))
     # Los límites ISO del diagnóstico vienen en µm pp; Bode/Polar los DIBUJAN sobre
     # la data en su unidad medida → en mil pp quedaban 25.4× fuera de escala.
     if "mil" in str(unit).lower():
@@ -2762,6 +2792,25 @@ elif view == "Espectro":
                     overall_spec_rms=float(np.sqrt(np.mean(w ** 2))),
                     dominant_peak_freq_cpm=float(fr[dk] * 60.0),
                     dominant_peak_amp=float(amp[dk]), rpm=ch.rpm)
+                # Medición Watermelon: subsíncrona en TODO el estado estable (whip a
+                # ráfagas no se ve en una muestra de 32 vueltas). Si es relevante,
+                # reemplaza la tarjeta de armónicos (curso p.351–362).
+                _subd, _subs = None, None
+                if _DATA_SRC == _SRC_WM and locals().get("_fdir"):
+                    try:
+                        _subs = _field_subsync(_fdir, ch.label)
+                        if _subs and len(_subs.get("t", [])) >= 3:
+                            from core.spectrum_diagnostics import classify_steady_subsync
+                            _subd = classify_steady_subsync(
+                                _subs["t"], _subs["rpm"], _subs["sub_cpm"], _subs["sub_amp"],
+                                _subs["x1_amp"], first_critical_rpm=_first_critical(
+                                    getattr(rec, "sweeps", [])), unit=_subs.get("unit", ""))
+                    except Exception:  # noqa: BLE001
+                        _subd = None
+                if _subd and _subd.get("classification", "NONE") != "NONE":
+                    diagS = {"status": _subd["status"], "headline": _subd["headline"],
+                             "narrative": _subd["narrative"],
+                             "color": "#dc3545" if _subd["classification"] == "WHIP" else "#e8890c"}
                 _col = diagS.get("color", "#8090a6")
                 st.markdown(
                     f"<div style='border-left:4px solid {_col};background:#f8fafc;border:1px "
@@ -2771,6 +2820,25 @@ elif view == "Espectro":
                     f"<b style='font-size:13px'>{diagS.get('headline','')}</b>"
                     f"<div style='color:#3a4c66;font-size:12.5px;margin-top:5px'>"
                     f"{diagS.get('narrative','')}</div></div>", unsafe_allow_html=True)
+            if (len(ssel) == 1 and locals().get("_subd")
+                    and _subd.get("classification", "NONE") != "NONE" and _subs):
+                _sf = go.Figure()
+                _sa = np.asarray(_subs["sub_amp"], float)
+                _sf.add_trace(go.Bar(x=_subs["t"], y=_sa, name="Subsíncrona",
+                                     marker_color=["#dc3545" if v >= 0.15 * w else "#f1a7ae"
+                                                   for v, w in zip(_sa, _subs["x1_amp"])],
+                                     customdata=np.asarray(_subs["sub_cpm"], float),
+                                     hovertemplate="%{x:.1f} s<br>sub %{y:.2f} @ %{customdata:.0f} cpm"
+                                                   "<extra></extra>"))
+                _sf.add_trace(go.Scatter(x=_subs["t"], y=_subs["x1_amp"], name="1X", mode="lines",
+                                         line=dict(color=_NAVY, width=1.6),
+                                         hovertemplate="%{x:.1f} s<br>1X %{y:.2f}<extra></extra>"))
+                _sf.update_layout(height=220, margin=dict(l=40, r=10, t=30, b=30), bargap=0.25,
+                                  title=dict(text=f"Estable · sub por 64 vueltas ({_subs.get('unit', '')})",
+                                             font=dict(size=12)),
+                                  legend=dict(orientation="h", y=1.15, x=1, xanchor="right"),
+                                  plot_bgcolor="#fff", xaxis_title="s")
+                st.plotly_chart(_sf, use_container_width=True, config=_NOBAR)
             st.caption("X en cpm (ciclos/min) · default por tipo: desplazamiento 60.000 · "
                        "velocidad 300.000 · aceleración 600.000 · órdenes 1X-4X marcados. "
                        "Amplitud: pp (desplazamiento) / rms (vel·accel). Picos sin suavizar.")
@@ -3695,7 +3763,8 @@ elif view == "Bode":
                     # mismo binning vectorial que el plano mostrado (una muestra por
                     # vuelta → el detector veía ruido como críticas).
                     _rb3, _ab3, _pb3 = _bin_sweep(_sr3, _ac3, _pc3)
-                    _sc = _dcs(rpm=_rb3, amp=_ab3, phase=_pb3)
+                    _sc = _dcs(rpm=_rb3, amp=_ab3, phase=_pb3,
+                               measure_raw=_rb3.size < _sr3.size)
                     # la crítica más PROMINENTE (mayor amplitud), no la más baja
                     # (que suele ser un pico espurio de ruido).
                     _sc = [c for c in _sc if np.isfinite(getattr(c, "q_factor", np.nan))

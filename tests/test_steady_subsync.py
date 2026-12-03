@@ -1,0 +1,48 @@
+import numpy as np
+
+from core.rotordynamics import detect_critical_speeds
+from core.spectrum_diagnostics import classify_steady_subsync
+
+
+def _blocks(sub_amp, sub_cpm=2000.0, rpm=9100.0):
+    n = len(sub_amp)
+    return (np.arange(n) * 0.4, np.full(n, rpm), np.full(n, sub_cpm),
+            np.asarray(sub_amp, float), np.full(n, 3.0))
+
+
+def test_whip_intermittent_fixed_near_first_critical():
+    amp = [1.2, 1.4, 0.1, 0.1, 0.1, 1.3, 1.5, 0.1, 0.1, 0.1, 1.1, 1.2] * 2
+    r = classify_steady_subsync(*_blocks(amp), first_critical_rpm=2423, unit="mil pp")
+    assert r["classification"] == "WHIP"
+    assert r["intermittent"] and r["fixed"]
+    assert "mil pp" in r["narrative"]
+
+
+def test_whirl_near_half_x_without_critical():
+    r = classify_steady_subsync(*_blocks([1.0] * 10, sub_cpm=4300.0))
+    assert r["classification"] == "WHIRL"
+
+
+def test_no_subsync_returns_none():
+    r = classify_steady_subsync(*_blocks([0.05] * 10), first_critical_rpm=2423)
+    assert r["classification"] == "NONE"
+
+
+def test_subsync_not_whip_when_speed_below_twice_critical():
+    r = classify_steady_subsync(*_blocks([1.0] * 10, sub_cpm=2000.0, rpm=3000.0),
+                                first_critical_rpm=2423)
+    assert r["classification"] != "WHIP"
+
+
+def test_measure_raw_gives_higher_q_than_smoothed_peak():
+    rpm = np.linspace(500, 9000, 150)
+    fn, z = 2400.0, 0.08
+    w = rpm / fn
+    h = 1.0 / np.sqrt((1 - w ** 2) ** 2 + (2 * z * w) ** 2)
+    amp = 1.0 * w ** 2 * h
+    phase = np.degrees(np.arctan2(2 * z * w, 1 - w ** 2)) % 360
+    s = detect_critical_speeds(rpm=rpm, amp=amp, phase=phase)
+    r = detect_critical_speeds(rpm=rpm, amp=amp, phase=phase, measure_raw=True)
+    assert s and r
+    q_true = 1 / (2 * z)
+    assert abs(r[0].q_factor - q_true) < abs(s[0].q_factor - q_true)

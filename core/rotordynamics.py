@@ -280,6 +280,7 @@ def detect_critical_speeds(
     edge_margin_pct: float = 0.03,
     max_fwhm_fraction: float = 0.30,
     min_q_factor: float = 1.5,
+    measure_raw: bool = False,
 ) -> List[CriticalSpeed]:
     """
     Detecta velocidades críticas a partir de un Bode (amplitud + fase
@@ -303,6 +304,11 @@ def detect_critical_speeds(
         smooth_window: ventana de suavizado circular para fase y
             amplitud antes de detectar picos. 0 desactiva.
         min_distance_rpm: separación mínima entre picos (rpm).
+        measure_raw: la crítica se ENCUENTRA en la curva suavizada (robusto),
+            pero el pico y el ancho de media potencia (Q) se MIDEN en la curva
+            sin suavizar. Para barridos ya promediados por bandas de rpm (una
+            muestra por vuelta → bins): el suavizado extra bajaba el pico y
+            ensanchaba el FWHM → Q ~15-30 % bajo.
 
     Returns:
         Lista de CriticalSpeed ordenada ascendentemente por rpm.
@@ -412,6 +418,17 @@ def detect_critical_speeds(
         # Q < 1.5 corresponde a respuesta cuasi-plana, sin pico definido.
         if np.isfinite(q_factor) and q_factor < min_q_factor:
             continue
+
+        # Detección (filtros) sobre la curva suavizada; la MEDIDA final (pico,
+        # ancho a -3 dB, Q) sobre la curva sin suavizar si measure_raw.
+        if measure_raw:
+            _lo, _hi = max(0, p - 3), min(amp.size, p + 4)
+            p_m = _lo + int(np.nanargmax(amp[_lo:_hi]))
+            r1, r2, rf = _compute_fwhm_at_minus3db(rpm, amp, p_m)
+            if np.isfinite(rf) and rf > 0:
+                peak_amp, peak_rpm = float(amp[p_m]), float(rpm[p_m])
+                n1, n2, fwhm = r1, r2, rf
+                q_factor = peak_rpm / fwhm
 
         # Confianza: combinación de prominencia relativa y cambio de fase
         prominence_score = min(1.0, peak_amp / amp_max_global)

@@ -397,3 +397,49 @@ def cascade(rec_dir: str, label: str, n_spectra: int = 70, revs: int = 16,
         T = np.concatenate([T[keep], [float(T[top].mean())]])
         R = np.concatenate([R[keep], [float(R[top].mean())]])
     return {"rpm": R, "t": T, "cpm": grid, "amp": A, "unit": unit, "steady_avg": int(top.sum())}
+
+
+def steady_subsync(rec_dir: str, label: str, block_revs: int = 64,
+                   top_frac: float = 0.98) -> Dict[str, Any]:
+    """Subsíncrona del canal `label` en TODO el estado estable, por bloques de
+    `block_revs` vueltas (curso p.351–362: el whip es una frecuencia FIJA que puede
+    ir a ráfagas; una sola muestra de 32 vueltas no lo ve). Devuelve por bloque:
+    t, rpm, sub_cpm, sub_amp (pico 0.15X–0.90X) y x1_amp, en la unidad de la sonda (pp)."""
+    man, X, fs = load(rec_dir)
+    metas = man.get("channels", [])
+    ki = next((i for i, c in enumerate(metas) if _is_kph(c)), None)
+    ci = next((i for i, c in enumerate(metas) if disp_name(c.get("name", "")) == label), None)
+    if ki is None or ci is None:
+        return {}
+    revs_t, rpm = _rev_table(pulses(X[ki], fs), fs)
+    if len(revs_t) < block_revs + 2:
+        return {}
+    k, unit = _scale(metas[ci])
+    x = X[ci] * k
+    st_idx = np.where(rpm >= top_frac * float(rpm.max()))[0]
+    out = {"t": [], "rpm": [], "sub_cpm": [], "sub_amp": [], "x1_amp": [], "unit": unit}
+    if st_idx.size < block_revs:
+        return out
+    j0, j1 = int(st_idx[0]), int(st_idx[-1])
+    for j in range(j0, j1 - block_revs + 1, block_revs):
+        if not np.all(rpm[j:j + block_revs] >= top_frac * float(rpm.max())):
+            continue
+        a, b = int(revs_t[j, 0]), int(revs_t[j + block_revs - 1, 1])
+        seg = x[a:b] - np.mean(x[a:b])
+        if seg.size < 256:
+            continue
+        w = np.hanning(seg.size)
+        mag = np.abs(np.fft.rfft(seg * w)) / (w.sum() / 2.0) * 2.0        # pp
+        fr = np.fft.rfftfreq(seg.size, 1.0 / fs) * 60.0
+        r = float(np.mean(rpm[j:j + block_revs]))
+        m = (fr >= 0.15 * r) & (fr <= 0.90 * r)
+        if not np.any(m):
+            continue
+        ks = int(np.argmax(np.where(m, mag, 0.0)))
+        k1 = int(np.argmin(np.abs(fr - r)))
+        out["t"].append(float(revs_t[j, 0] / fs))
+        out["rpm"].append(r)
+        out["sub_cpm"].append(float(fr[ks]))
+        out["sub_amp"].append(float(mag[ks]))
+        out["x1_amp"].append(float(mag[max(0, k1 - 2):k1 + 3].max()))
+    return out
