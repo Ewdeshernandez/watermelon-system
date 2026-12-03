@@ -687,23 +687,28 @@ def classify_steady_subsync(
     *,
     unit: str = "",
     floor=None,
-    rel_threshold: float = 0.15,
+    rel_threshold: float = 0.20,
     min_snr: float = 5.0,
-    min_share: float = 0.10,
+    min_share: float = 0.15,
 ) -> Dict[str, Any]:
     """Clasifica la subsíncrona de TODO el estado estable (bloques de vueltas).
 
     Curso Bently p.351–362: whip = frecuencia FIJA cerca de la 1ª frecuencia
     natural (1ª crítica del Bode) con la velocidad por encima de ~2× esa crítica;
     whirl = sigue ~0.40–0.50X. Un bloque es significativo si su pico subsíncrono
-    ≥ rel_threshold × 1X del bloque. Si < min_share de los bloques lo son → NONE.
+    ≥ rel_threshold × 1X mediano del estable (y ≥ min_snr × piso de ruido). Si
+    < min_share de los bloques lo son → NONE.
     Intermitente = significativa en < 70 % de los bloques (ráfagas)."""
     t = np.asarray(t, float); rpm = np.asarray(rpm, float)
     f = np.asarray(sub_cpm, float); a = np.asarray(sub_amp, float); a1 = np.asarray(x1_amp, float)
     none = {"classification": "NONE", "status": "", "headline": "", "narrative": ""}
     if f.size < 3:
         return none
-    sig = a >= rel_threshold * np.maximum(a1, 1e-9)
+    # Referencia = 1X MEDIANO del estado estable, no el del bloque: si el 1X bate
+    # (componente cerca de 1X) cae a la mitad en algunos bloques e inflaba la relación
+    # → 0.2 mil de subsíncrona salían como «whip» (RK-SIGA-01 12:59).
+    x1_ref = float(np.median(a1)) if a1.size else 0.0
+    sig = a >= rel_threshold * max(x1_ref, 1e-9)
     if floor is not None and len(floor) == a.size:     # y por encima del piso de ruido
         sig &= a >= min_snr * np.maximum(np.asarray(floor, float), 1e-12)
     share = float(sig.mean())
@@ -723,7 +728,7 @@ def classify_steady_subsync(
     period = float(np.mean(np.diff(t[starts]))) if len(starts) >= 2 else 0.0
     intermittent = share < 0.70
     amax = float(a[sig].max()); amin = float(a.min())
-    pct = float((a[sig] / np.maximum(a1[sig], 1e-9)).max() * 100.0)
+    pct = float(a[sig].max() / max(x1_ref, 1e-9) * 100.0)
     x1m = float(np.mean(a1))
     f_lo, f_hi = float(fs_.min()), float(fs_.max())
     kind = "intermitente" if intermittent else "persistente"

@@ -46,3 +46,26 @@ def test_measure_raw_gives_higher_q_than_smoothed_peak():
     assert s and r
     q_true = 1 / (2 * z)
     assert abs(r[0].q_factor - q_true) < abs(s[0].q_factor - q_true)
+
+
+def test_beating_1x_does_not_turn_small_subsync_into_whip():
+    n = 60
+    t = np.arange(n) * 0.4
+    x1 = 1.7 + 1.1 * np.sin(2 * np.pi * t / 2.6)          # 1X que bate 0.6–2.8
+    r = classify_steady_subsync(t, np.full(n, 9125.0), np.full(n, 1569.0),
+                                np.full(n, 0.22), x1, first_critical_rpm=1880,
+                                floor=np.full(n, 0.02))
+    assert r["classification"] == "NONE"
+
+
+def test_noise_bump_on_resonance_flank_is_not_a_critical():
+    rpm = np.linspace(200, 9000, 150)
+    fn, z = 1900.0, 0.05
+    w = rpm / fn
+    h = 1.0 / np.sqrt((1 - w ** 2) ** 2 + (2 * z * w) ** 2)
+    amp = 0.7 * w ** 2 * h
+    amp[(rpm > 2800) & (rpm < 2900)] *= 1.5                  # bulto de ruido en el flanco
+    phase = np.degrees(np.arctan2(2 * z * w, 1 - w ** 2)) % 360
+    cs = [c for c in detect_critical_speeds(rpm=rpm, amp=amp, phase=phase, measure_raw=True)
+          if np.isfinite(c.q_factor)]
+    assert len(cs) == 1 and abs(cs[0].rpm - 1900) < 120
