@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.11.37"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.38"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -78,6 +78,18 @@ def _logo_data_uri() -> str:
         uri = ""
     _LOGO_URI_CACHE["uri"] = uri
     return uri
+
+
+def _yx_sort_key(name: str):
+    """Orden canónico de sondas: por cojinete y dentro de cada cojinete Y antes que X
+    (convención Bently: Y = CH1, X = CH2). Acepta '1YD', '1Y_D', '2YA', '2Y_A'.
+    Sensores sin número de cojinete van al final, en su orden original."""
+    import re as _re
+    m = _re.match(r"\s*(\d+)\s*_?\s*([A-Za-z])", name or "")
+    if not m:
+        return (1, 0, 2, "")
+    ax = m.group(2).upper()
+    return (0, int(m.group(1)), {"Y": 0, "V": 0, "X": 1, "H": 1}.get(ax, 2), (name or "").upper())
 
 
 def real_stream_config(m, cfg, chassis: str):
@@ -578,7 +590,10 @@ def main() -> int:
 
     def _build_window():
         agent = build_agent(args)
-        vib = [(i, c) for i, c in enumerate(agent.channels) if not is_keyphasor_channel(c)]
+        # Orden de DISPLAY Y antes que X por cojinete (la adquisición conserva su orden
+        # físico de canales; cada par lleva su índice real i → los datos no se mezclan).
+        vib = sorted([(i, c) for i, c in enumerate(agent.channels) if not is_keyphasor_channel(c)],
+                     key=lambda ic: (_yx_sort_key(ic[1].name), ic[0]))
         from core.remote_monitoring.recorder import TransientRecorder, upload_recording
         from core.remote_monitoring.transient import TransientCapture, TransientConfig
         from core.remote_monitoring import analysis as diag
@@ -2290,8 +2305,8 @@ def main() -> int:
                 if s.kind == "keyphasor":
                     return (0, (_oi,))
                 if nm[:1].isdigit():
-                    return (1, (_bearing_no(s.name) or 99,
-                                0 if nm.endswith("Y") else (1 if nm.endswith("X") else 2), nm))
+                    _k = _yx_sort_key(s.name)        # robusto a '1Y_D' (antes: endswith)
+                    return (1, (_bearing_no(s.name) or 99, _k[2], nm))
                 return (2, (_oi,))
             for _oi, s in sorted(enumerate(m.sensors), key=_canon_key): _add_sensor_row(s)
             draw_bearing()
