@@ -225,22 +225,49 @@ def default_acq_for_type(sensor_type: str) -> "AcquisitionParams":
     return AcquisitionParams(fmax_hz=1000.0, fmin_hz=2.0, lines=1600)  # proximity
 
 
+# Razón de claro diametral por tipo de cojinete (mils de claro por pulgada de Ø de
+# eje): regla práctica de la industria, no un valor fijo de una norma. (lo, hi, usa)
+CLEARANCE_RULE = {
+    "plain": (1.0, 1.5, 1.25),          # chumacera / buje cilíndrico
+    "tilting_pad": (1.2, 1.8, 1.5),     # zapatas basculantes
+    "high_speed": (1.5, 2.0, 1.75),     # turbomáquina de alta velocidad
+}
+
+
 @dataclass
 class BearingRow:
-    """Datos de UN cojinete del tren (paso «Bearings» de Machines). Fuente única de
-    todo lo que el análisis necesita por cojinete: claro (Shaft Centerline / ε),
-    muñón (estimar claro), tipo, giro de su sección (Polar / órbita) y giro lento
-    (compensación de runout). Las sondas NO van aquí: salen de los canales."""
+    """Datos de UN cojinete del tren (paso «Bearings» de Machines). El claro sale
+    SOLO: medido (Ø cojinete − Ø eje), del plano si se escribe, o recomendado por la
+    regla del tipo (Ø eje × mil/in). Las sondas NO van aquí: salen de los canales."""
     n: int = 1                       # nº de cojinete en el tren (1..N)
-    equipment: str = ""              # equipo/sección (ej. "Turbina · Inlet")
-    type: str = "plain"              # plain | tilting_pad | rolling | bushing
-    journal_mm: float = 0.0          # Ø del muñón (mm); 0 = sin dato
-    clearance: float = 0.0           # claro DIAMETRAL; 0 = sin dato
-    clearance_unit: str = "mil"      # mil | µm
-    clearance_source: str = ""       # oem | est | "" (sin dato)
+    equipment: str = ""              # equipo/sección (del Constructor)
+    type: str = "plain"              # plain | tilting_pad | high_speed
+    journal_mm: float = 0.0          # Ø del eje (mm); 0 = sin dato
+    bore_mm: float = 0.0             # Ø interno del cojinete (mm, opcional) → claro medido
+    clearance: float = 0.0           # claro de PLANO / manual; 0 = calcularlo
+    clearance_unit: str = "µm"       # unidad de `clearance`: µm | mil
+    clearance_source: str = ""       # oem/plano = de plano · est = estimado a mano · "" = calculado
     rotation: str = ""               # CW | CCW | "" (= giro de la máquina)
-    rotation_from: str = ""          # desde dónde se mira el giro (ej. "admisión", "motor")
-    slow_roll_rpm: float = 0.0       # velocidad de giro lento para runout; 0 = auto
+    rotation_from: str = ""          # (compat) ya no se pide: convención = visto desde el motor
+    slow_roll_rpm: float = 0.0       # (compat) giro lento; 0 = auto desde la corrida
+
+    def effective_clearance(self) -> Optional[Dict[str, Any]]:
+        """Claro diametral efectivo en µm: {um, src, lo, hi, ratio}. Prioridad:
+        plano/manual → medido (cojinete − eje) → recomendado por tipo. None sin datos."""
+        c = float(self.clearance or 0.0)
+        if c > 0:
+            um = c * 25.4 if (self.clearance_unit or "µm") == "mil" else c
+            src = "drawing" if (self.clearance_source or "") in ("oem", "plano", "drawing", "") else "manual"
+            return {"um": um, "src": src}
+        j, b = float(self.journal_mm or 0.0), float(self.bore_mm or 0.0)
+        if j > 0 and b > j:
+            return {"um": (b - j) * 1000.0, "src": "measured"}
+        if j > 0:
+            lo, hi, use = CLEARANCE_RULE.get(self.type, CLEARANCE_RULE["plain"])
+            inch = j / 25.4
+            return {"um": inch * use * 25.4, "src": "recommended", "ratio": use,
+                    "lo": inch * lo * 25.4, "hi": inch * hi * 25.4}
+        return None
 
 
 @dataclass

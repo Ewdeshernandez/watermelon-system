@@ -89,17 +89,20 @@ def bearing_info(bid, iid=None):
 
 
 def bearing_clearance(bid, iid=None, unit: str = "µm"):
-    """(claro diametral en `unit`, fuente 'oem'|'est') desde Machines, o None."""
+    """(claro diametral en `unit`, origen) desde Machines, o None. Origen:
+    'drawing' (plano) · 'measured' (Ø cojinete − Ø eje) · 'recommended' (regla por
+    tipo, Ø eje × mil/in) · 'manual'. Mismo cálculo que la pantalla Bearings."""
     b = bearing_info(bid, iid)
-    if b is None or not (float(getattr(b, "clearance", 0) or 0) > 0):
+    if b is None:
         return None
-    v = float(b.clearance)
-    cu = (getattr(b, "clearance_unit", "") or "mil").strip()
-    if cu == "mil" and unit != "mil":
-        v *= 25.4
-    elif cu != "mil" and unit == "mil":
-        v /= 25.4
-    return v, (getattr(b, "clearance_source", "") or "oem")
+    try:
+        ec = b.effective_clearance()
+    except Exception:  # noqa: BLE001
+        ec = None
+    if not ec:
+        return None
+    v = float(ec["um"])
+    return (v / 25.4 if unit == "mil" else v), ec["src"]
 
 
 def bearing_rotation(bid, iid=None, inherit: bool = False) -> Optional[str]:

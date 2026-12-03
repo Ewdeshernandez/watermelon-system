@@ -87,9 +87,10 @@ def ensure_bearings(setup: AcqSetup) -> AcqSetup:
     have = {int(b.n): b for b in (setup.bearings or [])}
     out = []
     for n in range(1, count + 1):
-        b = have.get(n) or BearingRow(n=n, type=(setup.machine.bearing_type
-                                                 if setup.machine.bearing_type in
-                                                 ("plain", "tilting_pad", "rolling") else "plain"))
+        b = have.get(n) or BearingRow(n=n, type=("tilting_pad" if setup.machine.bearing_type
+                                                 == "tilting_pad" else "plain"))
+        if b.type not in ("plain", "tilting_pad", "high_speed"):
+            b.type = "plain"                     # tipos viejos (rolling/bushing) → regla de buje
         if not b.equipment and n - 1 < len(names):
             b.equipment = names[n - 1]
         out.append(b)
@@ -164,11 +165,12 @@ def findings(setup_dict: Dict[str, Any]) -> List[Dict[str, str]]:
             if _m:
                 _pairs.add((int(_m.group(1)), _m.group(2).upper()))
     _miss = [b.n for b in setup.bearings
-             if (b.n, "X") in _pairs and (b.n, "Y") in _pairs and not (b.clearance or 0) > 0]
+             if (b.n, "X") in _pairs and (b.n, "Y") in _pairs and not b.effective_clearance()]
     if _miss:
         out.append({"level": "warn", "code": "bearing_clearance",
                     "message": "Bearing(s) " + ", ".join(str(n) for n in _miss) + " have X/Y probes "
-                               "but no clearance — Shaft Centerline will not compute ε (step Bearings)."})
+                               "but no shaft Ø or clearance — Shaft Centerline will not compute ε "
+                               "(step Bearings: type the shaft Ø)."})
     return out
 
 
