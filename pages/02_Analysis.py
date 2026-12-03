@@ -176,6 +176,60 @@ def _bin_sweep(rpm, amp, phase, nbins: int = 150):
     return rm, np.abs(zm), (-np.degrees(np.angle(zm))) % 360.0
 
 
+def _forward_heavy(sw, sweeps, angx, angy, ccw, rpms):
+    """Punto alto/pesado desde el vector FORWARD 1X del par Y+X (independiente de
+    la anisotropía: con órbita plana cada sonda sola estima un ángulo distinto).
+
+    sw: barrido mostrado (p.ej. «1YD 1X»); busca el hermano del otro eje. angx/angy:
+    sondas desde el tope (X lado R, Y lado L, Machines). ccw: giro de la máquina.
+    rpms: velocidades donde evaluar. Devuelve [(fase_en_el_marco_de_sw, |F| 0-pk)]
+    o None. Marco físico: β horario desde el tope; sonda p en θp (X=+angx, Y=−angy).
+    Sonda: V_p = A·e^{−iφ}. Desplazamiento w(t)=F·e^{isωt}+B·e^{−isωt} (s=+1 giro
+    horario). Lectura: s=+1 → V=F·e^{−iθ}+conj(B)·e^{iθ}; s=−1 → V=conj(F)·e^{iθ}+B·e^{−iθ}.
+    """
+    import re as _rf
+    lab = str(getattr(sw, "label", "") or "").upper()
+    m = _rf.match(r"\s*(\d+)\s*([XY])", lab)
+    if not m or "2X" in lab.replace(m.group(0), "", 1):
+        return None
+    bn, ax = m.group(1), m.group(2)
+    oth = "Y" if ax == "X" else "X"
+    sib = next((w for w in (sweeps or [])
+                if _rf.match(rf"\s*{bn}\s*{oth}", str(w.label or "").upper())
+                and "2X" not in str(w.label or "").upper()[2:]), None)
+    if sib is None:
+        return None
+    th = {"X": float(angx), "Y": -float(angy)}          # grados, horario desde el tope
+
+    def _vecs(w):
+        r = np.asarray(w.rpm, float)
+        thr = float(np.nanmin(r) + 0.05 * (np.nanmax(r) - np.nanmin(r)))
+        ac, pc, *_ = _runout_comp(r, w.amp, w.phase, thr)
+        return r, np.asarray(ac, float) * np.exp(-1j * np.radians(np.asarray(pc, float)))
+
+    def _at(r, z, rp):
+        b = np.isfinite(r) & np.isfinite(z) & (np.abs(r - rp) <= max(0.02 * rp, 30.0))
+        if b.sum() >= 3:
+            return complex(np.mean(z[b]))
+        o = np.argsort(r)
+        if not (r[o][0] <= rp <= r[o][-1]):
+            return None
+        return complex(np.interp(rp, r[o], z[o].real), np.interp(rp, r[o], z[o].imag))
+
+    from core.rotordynamics import forward_1x_highspot, phase_in_probe_frame
+    r1, z1 = _vecs(sw)
+    r2, z2 = _vecs(sib)
+    t1, t2 = th[ax], th[oth]
+    out = []
+    for rp in rpms:
+        v1, v2 = _at(r1, z1, rp), _at(r2, z2, rp)
+        if v1 is None or v2 is None:
+            return None
+        beta, fmag = forward_1x_highspot(v1, v2, t1, t2, ccw)
+        out.append((phase_in_probe_frame(beta, t1, ccw), fmag))
+    return out
+
+
 def _first_critical(sweeps) -> float:
     """1ª crítica de la corrida (la más baja entre los planos 1X): por plano, la
     crítica más prominente del barrido compensado y promediado por bandas."""
@@ -696,7 +750,13 @@ def _pick_sweep(key):
     if not rec.sweeps:
         return None
     names = [s.label for s in rec.sweeps]
+    # Bode y Polar comparten el barrido elegido (antes Polar volvía al primero):
+    # el estado del widget se pierde al cambiar de vista → índice desde un estado propio.
+    _prev = st.session_state.get("_sweep_shared")
+    if key not in st.session_state and _prev in names:
+        st.session_state[key] = _prev
     sel = st.selectbox("Barrido (Bode/Polar)", names, key=key)
+    st.session_state["_sweep_shared"] = sel
     return rec.sweeps[names.index(sel)]
 
 
@@ -3943,8 +4003,18 @@ elif view == "Polar":
                      if (_ncr > 0 and _rs2.size) else 0.0)
             _zhs = _vec_at(_rlow) if _rlow > 0 else None
             _zhp = _vec_at(_ncr) if _ncr > 0 else None
+            # Vector FORWARD 1X del par (Y+X): mismo punto físico en ambos planos.
+            _fwd = None
+            if _ncr > 0 and _rlow > 0:
+                try:
+                    _fwd = _forward_heavy(sw, getattr(rec, "sweeps", []), _angx, _angy,
+                                          _ccw_mach, [_rlow, _ncr])
+                except Exception:  # noqa: BLE001
+                    _fwd = None
             if _zhs is not None and abs(_zhs) > 0:
                 _hs_ph = float(np.degrees(np.angle(_zhs)) % 360.0)
+                if _fwd:
+                    _hs_ph = _fwd[0][0]
                 _bal_ph = (_hs_ph + 180.0) % 360.0
                 fig.add_trace(go.Scatterpolar(
                     r=[0, _rmax], theta=[_hs_ph, _hs_ph], mode="lines",
@@ -3968,6 +4038,8 @@ elif view == "Polar":
                     showlegend=False))
             if _zhp is not None and abs(_zhp) > 0:
                 _hp_ph = float(np.degrees(np.angle(_zhp)) % 360.0)
+                if _fwd:
+                    _hp_ph = _fwd[1][0]
                 fig.add_trace(go.Scatterpolar(
                     r=[abs(_zhp)], theta=[_hp_ph], mode="markers+text",
                     marker=dict(color="#e8890c", size=13, symbol="x"),
@@ -4023,7 +4095,11 @@ elif view == "Polar":
             st.success(f"**Punto pesado ≈ {_hs_ph:.0f}°**{_ncr_txt} (respuesta bajo la "
                        f"resonancia, punto alto≈pesado) · **punto alto en Ncrit "
                        f"≈ {_hp_ph:.0f}°** · **contrapeso de prueba ~{_bal_ph:.0f}°** "
-                       f"(opuesto al pesado). Base: Bently 5-7/5-8 · polar compensado."
+                       f"(opuesto al pesado). "
+                       + ("Calculado con el **vector forward 1X del par Y+X** (no depende de la "
+                          "anisotropía; mismo punto físico en ambos planos). "
+                          if locals().get("_fwd") else "Solo con este plano (falta el par). ")
+                       + "Base: Bently 5-7/5-8 · polar compensado."
                        + _cand_txt)
         else:
             st.info(

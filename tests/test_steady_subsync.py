@@ -95,7 +95,17 @@ def test_zone_d_by_amplitude_not_called_insufficient_margin():
     d = build_polar_diagnostics_rotordyn(rpm=rpm, amp=amp, phase=ph, operating_rpm=10000,
                                          machine_group="group2", amp_unit="mil pp")
     assert "insuficiente" not in d["headline"]
-    assert "zona D" in d["headline"]
+    assert "límite C/D" in d["headline"]
+    # ISO evalúa el estado estable (≈1.5 mil pp a 10 000 rpm), no el pico de paso
+    assert d["structured"]["iso_zone"] in ("A", "B")
+    assert d["structured"]["crossing_over_cd"] is True
+
+
+def test_api617_separation_margin_formula():
+    from core.rotordynamics import required_separation_margin_api684 as sm
+    assert sm(2.0) == 0.0
+    assert abs(sm(13.24) - 17 * (1 - 1 / 11.74)) < 1e-9          # bajo operación
+    assert abs(sm(13.24, critical_below_operating=False) - (10 + 17 * (1 - 1 / 11.74))) < 1e-9
 
 
 def test_fine_refinement_recovers_q_lost_by_wide_bins():
@@ -122,3 +132,30 @@ def test_fine_refinement_recovers_q_lost_by_wide_bins():
                                        raw=(r, amp, ph)), key=lambda c: c.amp_peak).q_factor
     assert abs(q_ref - 15) < abs(q_bin - 15)
     assert abs(q_ref - 15) / 15 < 0.10
+
+
+def _probe_vec(w_t, theta_deg, wt):
+    """Vector 1X (A·e^{−iφ}) que mide una sonda en θ (horario desde el tope) sobre
+    una trayectoria w(t) compleja (ángulo horario desde el tope)."""
+    x = np.real(w_t * np.exp(-1j * np.radians(theta_deg)))
+    return 2 * np.mean(x * np.exp(-1j * wt))
+
+
+def test_forward_highspot_recovers_rotor_angle_on_flat_orbit():
+    """Órbita MUY plana (anisotropía): cada sonda sola daría ángulos distintos; el
+    vector forward devuelve el punto alto real y el mismo punto físico en Y y X."""
+    from core.rotordynamics import forward_1x_highspot, phase_in_probe_frame
+    wt = np.linspace(0, 2 * np.pi, 720, endpoint=False)
+    for ccw in (False, True):
+        s = -1.0 if ccw else 1.0
+        beta = np.radians(70.0)
+        F, B = 1.0 * np.exp(1j * beta), 0.8 * np.exp(1j * np.radians(200.0))
+        w = F * np.exp(1j * s * wt) + B * np.exp(-1j * s * wt)
+        vx, vy = _probe_vec(w, 45.0, wt), _probe_vec(w, -45.0, wt)
+        b, mag = forward_1x_highspot(vy, vx, -45.0, 45.0, ccw)
+        assert abs(((b - 70.0) + 180) % 360 - 180) < 0.5
+        assert abs(mag - 1.0) < 1e-6
+        # mismo punto físico visto desde cada sonda: φ distinto, β igual
+        py, px = phase_in_probe_frame(b, -45.0, ccw), phase_in_probe_frame(b, 45.0, ccw)
+        d = 1.0 if ccw else -1.0
+        assert abs(((-45.0 + d * py) - (45.0 + d * px) + 180) % 360 - 180) < 1e-6
