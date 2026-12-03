@@ -69,6 +69,12 @@ def _field_timeline(rec_dir):
     return timeline(rec_dir)
 
 
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _field_cascade(rec_dir, label):
+    from core.analysis.field_capture import cascade
+    return cascade(rec_dir, label)
+
+
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=24)
 def _field_record(rec_dir, t_s):
     from core.analysis.field_capture import build
@@ -403,7 +409,7 @@ if rec is not None:
             _b.name = f"{_b.y.label}/{_b.x.label}"
     rec.sweeps.sort(key=lambda w: _yx_key(w.label))
     rec.trends.sort(key=lambda t: (_yx_key(t.label, t.bearing, t.axis)[:2],
-                                   {"Direct": 0, "1X": 1, "2X": 2}.get(t.variable or "", 3), t.label))
+                                   {"Direct": 0, "1X": 1, "1X fase": 2, "2X": 3}.get(t.variable or "", 4), t.label))
 
 if rec is None or (not rec.channels and not rec.sweeps and not rec.trends):
     st.warning("No se pudo cargar ningún canal, barrido ni tendencia. "
@@ -1882,9 +1888,13 @@ def _uploaded_trend_block():
             return [], np.array([]), np.array([])
         return [t[i] for i in idx], y[np.asarray(idx)], s[np.asarray(idx)]
 
+    # APHT (curso p.71, 94–95): la FASE va en su propio panel (grados), no en el eje
+    # de amplitud. Las series en ° se separan y se dibujan debajo.
+    _sel_ph = [l for l in sel if (tmap[l].unit or "") == "°"]
+    _sel_amp = [l for l in sel if l not in _sel_ph]
     fig = go.Figure()
     units, ends, t_min, t_max = set(), [], None, None
-    for i, lab in enumerate(sel):
+    for i, lab in enumerate(_sel_amp):
         tr = tmap[lab]
         ts, ys, _ = _crop(lab)
         if not len(ts):
@@ -1907,7 +1917,7 @@ def _uploaded_trend_block():
             ends.append((ts[_im], ys[_im], col))
         t_min = ts[0] if t_min is None else min(t_min, ts[0])
         t_max = ts[-1] if t_max is None else max(t_max, ts[-1])
-    if not fig.data:
+    if not fig.data and not _sel_ph:
         st.warning("Sin datos en la ventana elegida.")
         return
     # Etiqueta del pico: a la DERECHA del marcador (no lo tapa), chica y legible.
@@ -1957,8 +1967,29 @@ def _uploaded_trend_block():
         fig.update_layout(yaxis2=dict(title="RPM", overlaying="y", side="right",
                                       showgrid=False, color="#5a6b85",
                                       rangemode="tozero"))
-    st.plotly_chart(fig, use_container_width=True, config=_NOBAR)
-    _download_fig_button(fig, _vfile("Tendencia alta tasa"), key="utrend")
+    if fig.data:
+        st.plotly_chart(fig, use_container_width=True, config=_NOBAR)
+        _download_fig_button(fig, _vfile("Tendencia alta tasa"), key="utrend")
+    if _sel_ph:
+        figp = go.Figure()
+        for j, lab in enumerate(_sel_ph):
+            ts, ys, _ = _crop(lab)
+            if not len(ts):
+                continue
+            col = _TREND_PAL[(len(_sel_amp) + j) % len(_TREND_PAL)]
+            figp.add_trace(go.Scatter(x=ts, y=ys, mode="markers", name=lab,
+                                      marker=dict(color=col, size=3),
+                                      hovertemplate=f"<b>{lab}</b><br>%{{x|%d %b %H:%M:%S}}<br>"
+                                                    "%{y:.0f}°<extra></extra>"))
+        figp = _layout(figp, "Fase 1X (atraso) · APHT", h=300)
+        figp.update_xaxes(title="", showgrid=True, gridcolor="rgba(120,140,170,.12)")
+        figp.update_yaxes(title="Fase (°)", range=[360, 0], dtick=90, showgrid=True,
+                          gridcolor="rgba(120,140,170,.12)")
+        figp.update_layout(showlegend=True, plot_bgcolor="white", paper_bgcolor="white",
+                           legend=dict(orientation="h", yanchor="top", y=-0.18, x=0.5, xanchor="center"))
+        st.plotly_chart(figp, use_container_width=True, config=_NOBAR)
+        st.caption("Fase de atraso 0–360° (curso p.32–34). En estado estable la amplitud y la fase "
+                   "1X casi no deben cambiar: cualquier cambio, arriba o abajo, es sospechoso (p.95).")
     _npts = sum(len(_crop(l)[0]) for l in sel)
     _dur = ((t_max - t_min).total_seconds() / 60.0) if (t_min and t_max) else 0
     _wnote = (" · ventana recortada" if (lo != g0 or hi != g1 or hide_stop) else "")
@@ -2488,9 +2519,17 @@ if view == "Tabular":
                 k = int(np.argmin(np.abs(frq - fh)))
                 lo, hi = max(0, k - 2), min(am.size, k + 3)
                 kk = lo + int(np.argmax(am[lo:hi])) if hi > lo else k
-                return float(am[kk]) * kfac, float((np.degrees(np.angle(spc[kk])) + 360) % 360)
+                # Fase de ATRASO (curso p.32–34): del keyphasor al primer pico positivo,
+                # 0–360°. La onda arranca en el keyphasor → atraso = −ángulo del bin
+                # (antes se mostraba +ángulo = adelanto: 106° en vez de 257°).
+                return float(am[kk]) * kfac, float((-np.degrees(np.angle(spc[kk])) + 360) % 360)
             a1, ph1 = _pk(f1)
             a2, ph2 = _pk(2 * f1)
+            # Subsíncrona: mayor componente entre 0.1X y 0.9X (whirl / whip / roce)
+            _sb = (frq > 0.1 * f1) & (frq < 0.9 * f1)
+            asub = float(am[_sb].max()) * kfac if _sb.any() else None
+        else:
+            asub = None
         # ---- Alarma / Danger: PRIORIDAD a lo configurado en la máquina ----
         # Todo se compara en la unidad del canal (`unit`); los setpoints/ISO se
         # convierten a esa unidad. Si son incompatibles (ej. vel vs despl) se omiten.
@@ -2529,15 +2568,17 @@ if view == "Tabular":
             n_alarm += sev == "warn"
             n_dang += sev == "dang"
         _f = lambda x: "—" if x is None else f"{x:.1f}"  # noqa: E731
-        _p = lambda x: "—" if x is None else f"{x:.0f}°"  # noqa: E731
+        _p = lambda x: "—" if x is None else f"{int(round(x)) % 360}°"  # noqa: E731
         _rp = "—" if not c.rpm else f"{c.rpm:,.0f}"       # rpm del keyphasor del canal
+        _gdc = getattr(c, "gap_dc", None)
+        _gtx = "—" if _gdc is None else f"{_gdc:.2f} {getattr(c, 'gap_unit', '')}".strip()
         rows.append([dot(sev), c.label, tipo, unit, _rp, _f(alarm), _f(danger),
-                     _f(overall), _f(a1), _p(ph1), _f(a2), _p(ph2)])
+                     _f(overall), _f(a1), _p(ph1), _f(a2), _p(ph2), _f(asub), _gtx])
         img_rows.append([c.label, tipo, unit, _rp, _f(alarm), _f(danger),
-                         _f(overall), _f(a1), _p(ph1), _f(a2), _p(ph2)])
+                         _f(overall), _f(a1), _p(ph1), _f(a2), _p(ph2), _f(asub), _gtx])
         sev_list.append(sev)
     _cols = ["", "Sensor", "Tipo", "Unidades", "RPM", "Alarma", "Danger", "Directa",
-             "1X", "1X ∠", "2X", "2X ∠"]
+             "1X", "1X ∠", "2X", "2X ∠", "Subsínc.", "Gap"]
     if rows:
         html_table(_cols, rows, raw_cols=[0])
         # ---- Descargar la tabla como IMAGEN (un botón) ----
@@ -2563,19 +2604,30 @@ elif view == "Forma de Onda":
     from core.waveform_metrics import compute_waveform_metrics
     _wcmap = {c.label: c for c in rec.channels}
     _wlabels = [c.label for c in rec.channels]
-    wc1, wc2 = st.columns([3, 1])
+    wc1, wc2, wc3, wc4 = st.columns([3, 1, 1, 1])
     with wc1:
         wsel = st.multiselect("Canales (uno o varios)", _wlabels,
                               default=_wlabels[:2] if len(_wlabels) >= 2 else _wlabels,
                               key="wf_chs")
     with wc2:
+        # pocas vueltas: la forma se lee (curso p.63–66, 205); «Todas» = la captura entera
+        _wrv = st.selectbox("Vueltas", ["2", "4", "8", "16", "Todas"], index=1, key="wf_revs")
+    with wc3:
+        _wfl = st.selectbox("Filtro", ["Direct", "1X"], key="wf_filt",
+                            help="1X filtrada = solo la componente a la velocidad de giro; "
+                                 "la fase se lee aquí (curso p.33).")
+    with wc4:
         wkph = st.checkbox("Marcar keyphasor (1X)", value=True, key="wf_kph")
     if not wsel:
         st.info("Elegí al menos un canal.")
     else:
         # FUENTE ÚNICA (core.rd_figures): el espejo de Live Monitoring dibuja igual.
         from core.rd_figures import waveform_figure
-        fig, _wrows, _wu = waveform_figure([_wcmap[lab] for lab in wsel], kph=wkph)
+        fig, _wrows, _wu = waveform_figure([_wcmap[lab] for lab in wsel], kph=wkph,
+                                           revs=(None if _wrv == "Todas" else int(_wrv)),
+                                           filt=_wfl,
+                                           title=("Forma de onda · 1X filtrada" if _wfl == "1X"
+                                                  else "Forma de onda"))
         st.plotly_chart(fig, use_container_width=True, config=_NOBAR)
         _download_fig_table_button(
             fig, ["Sensor", "Pico-pico", "RMS", "Pico", "Crest", "RPM"], _wrows,
@@ -3284,6 +3336,12 @@ elif view == "Shaft Centerline":
             _xl = f"{b.x.label} (µm)"
             _yl = f"{b.y.label} (µm)"
         _axr = rad * (1.55 if _is_gap else 1.15)
+        # La trayectoria manda: si se sale del claro, el eje se abre para verla entera
+        # (antes se recortaba en arcos) y se avisa — el claro no corresponde al eje.
+        _ext = float(np.nanmax(np.hypot(_px, _py))) if np.size(_px) else 0.0
+        _scl_out = bool(_is_gap and rad > 0 and _ext > rad * 1.02)
+        if _scl_out:
+            _axr = max(_axr, _ext * 1.12)
         fig.update_xaxes(title=_xl, scaleanchor="y", scaleratio=1, zeroline=True,
                          range=[-_axr, _axr])
         fig.update_yaxes(title=_yl, zeroline=True, range=[-_axr, _axr])
@@ -3301,6 +3359,11 @@ elif view == "Shaft Centerline":
                                       line=dict(color="#fff", width=1)),
                           hoverinfo="skip"))
         _figs = _layout(fig, f"Shaft Centerline · {b.name}", h=540)
+        if _scl_out:
+            st.warning(f"La trayectoria del eje llega a {_ext:.{_dp + 1}f} {_gu} del centro, más que el "
+                       f"radio del claro ({rad:.{_dp + 1}f} {_gu}): el claro no corresponde a este cojinete. "
+                       "Revisa el Ø del eje / claro en Machines → Bearings (curso p.310: si el movimiento "
+                       "supera el claro, el dato está mal o el babbitt se fue).")
         if _cmps:
             _figs.update_layout(showlegend=True,
                                 legend=dict(orientation="h", y=1.06, x=0,
@@ -3909,6 +3972,62 @@ elif view == "Waterfall":
             _download_fig_button(fig, _vfile(f"Waterfall {pt}"), key="wf3d")
             st.caption("Cada traza = una sesión (offset vertical). Picos que crecen con el "
                        "tiempo = degradación; líneas rectas = síncronos estables.")
+
+elif view == "Cascada" and _DATA_SRC == _SRC_WM and locals().get("_fdir"):
+    # Cascada de una MEDICIÓN WATERMELON (curso p.109, 127): espectros vs rpm de toda
+    # la corrida. Diagonales = órdenes (siguen la velocidad); verticales = frecuencias
+    # naturales fijas (resonancias, whip). Líneas 0.5X / 1X / 2X de referencia.
+    _clabs = [c.label for c in rec.channels]
+    _cc1, _cc2 = st.columns([2, 1])
+    with _cc1:
+        _csel = st.selectbox("Canal", _clabs, key="casc_ch")
+    with _cc2:
+        _cgain = st.select_slider("Altura de los espectros", ["baja", "media", "alta"], value="media",
+                                  key="casc_gain")
+    _cd = _field_cascade(_fdir, _csel)
+    if not _cd:
+        st.info("La medición no tiene keyphasor o es muy corta para armar la cascada.")
+    else:
+        _r, _cpm, _A = _cd["rpm"], _cd["cpm"], _cd["amp"]
+        _sp = float(np.median(np.diff(np.sort(_r)))) if _r.size > 1 else 100.0
+        _sp = max(_sp, (float(_r.max()) - float(_r.min())) / max(_r.size, 1))
+        _amax = float(np.percentile(_A.max(1), 95)) or 1.0
+        _k = {"baja": 1.5, "media": 3.0, "alta": 6.0}[_cgain] * _sp / _amax
+        fig = go.Figure()
+        for _i in np.argsort(_r)[::-1]:                 # de atrás hacia adelante
+            _base = float(_r[_i])
+            fig.add_trace(go.Scatter(
+                x=_cpm, y=_base + _A[_i] * _k, mode="lines",
+                line=dict(color=_NAVY, width=1.0), showlegend=False,
+                customdata=_A[_i],
+                hovertemplate=f"{_base:,.0f} rpm<br>%{{x:,.0f}} cpm · %{{customdata:.2f}} {_cd['unit']}<extra></extra>"))
+        _rr = np.array([float(_r.min()), float(_r.max())])
+        for _o, _col, _nm in ((0.5, "#8b5cf6", "0.5X"), (1.0, _AMBER, "1X"), (2.0, "#1f9d55", "2X")):
+            fig.add_trace(go.Scatter(x=_o * _rr, y=_rr, mode="lines", line=dict(color=_col, width=1.4, dash="dash"),
+                                     name=_nm, hoverinfo="skip"))
+        _sav = int(_cd.get("steady_avg") or 0)
+        fig = _layout(fig, f"Cascada · {_csel} · {_r.size} espectros"
+                      + (f" (estable = promedio de {_sav})" if _sav > 1 else ""), h=620)
+        fig.update_layout(showlegend=True, legend=dict(orientation="h", y=1.04, x=0))
+        fig.update_xaxes(title="Frecuencia (cpm)", range=[0, float(_cpm[-1])], showgrid=True,
+                         gridcolor="rgba(120,140,170,.12)")
+        fig.update_yaxes(title="Velocidad (rpm) · altura = amplitud " + _cd["unit"], showgrid=True,
+                         gridcolor="rgba(120,140,170,.12)")
+        st.plotly_chart(fig, use_container_width=True, config=_NOBAR)
+        _download_fig_button(fig, _vfile(f"Cascada {_csel}"), key="casc_field")
+        # componente subsíncrona dominante en operación (último 20 % de la velocidad)
+        _hi = _r >= float(_r.max()) * 0.97
+        if _hi.any() and _r.size:
+            _Aop = _A[_hi].mean(0); _f1 = float(np.mean(_r[_hi]))
+            _sb = (_cpm > 0.1 * _f1) & (_cpm < 0.9 * _f1)
+            if _sb.any():
+                _ks = int(np.argmax(_Aop[_sb])); _fs_ = float(_cpm[_sb][_ks]); _as_ = float(_Aop[_sb][_ks])
+                st.caption(f"En operación ({_f1:,.0f} rpm): componente subsíncrona dominante en "
+                           f"**{_fs_:,.0f} cpm ({_fs_ / _f1:.2f}X) · {_as_:.2f} {_cd['unit']}**. "
+                           "Si se queda vertical (frecuencia fija) mientras la velocidad sube, es una "
+                           "frecuencia natural: whip si coincide con la 1ª crítica y la velocidad supera "
+                           "2× esa crítica; whirl si sigue ~0.4–0.48X (curso p.351–362). Confírmalo con "
+                           "la órbita filtrada.")
 
 elif view == "Cascada":
     # Espectros vs RPM (run-up / coast-down). Fuente: NI/ADRE run-up o barrido System1.

@@ -91,3 +91,22 @@ def test_probe_angles_come_from_machines_config(monkeypatch):
     assert RF.probe_angles("1", iid="rk") == (45.0, 45.0, "Machines")      # no la tabla del SGT-300
     assert RF.probe_angles("1")[:2] == (135.0, 135.0)                       # sin máquina → respaldo
     RF._CFG_ANG_CACHE.clear(); RF._CFG_SETUP_CACHE.clear()
+
+
+def test_cascade_shows_order_line_and_averages_steady(tmp_path, monkeypatch):
+    d = _make_run(tmp_path, monkeypatch)
+    c = FC.cascade(d, "1YD", n_spectra=30, revs=8)
+    assert c and c["amp"].shape[0] == c["rpm"].size and c["amp"].shape[1] == c["cpm"].size
+    # en cada espectro el pico está en 1X (cpm ≈ rpm)
+    for k in range(0, c["rpm"].size, 5):
+        pk = c["cpm"][int(np.argmax(c["amp"][k]))]
+        assert abs(pk - c["rpm"][k]) < 0.12 * c["rpm"][k]
+
+
+def test_trends_include_1x_phase_for_apht(tmp_path, monkeypatch):
+    d = _make_run(tmp_path, monkeypatch)
+    r = FC.build(d)
+    ph = {t.label: t for t in r.trends if t.variable == "1X fase"}
+    assert "1YD 1X fase" in ph and ph["1YD 1X fase"].unit == "°"
+    assert 0 <= float(np.nanmin(ph["1YD 1X fase"].values)) and float(np.nanmax(ph["1YD 1X fase"].values)) <= 360
+    assert getattr(r.channels[0], "gap_dc", None) is not None    # gap para el Tabular

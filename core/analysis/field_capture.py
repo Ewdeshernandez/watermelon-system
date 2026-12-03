@@ -21,7 +21,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -209,6 +209,9 @@ def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int 
                          spr=spr, unit=unit, source=lab, cap_point=lab, cap_axis=ax or "X",
                          cap_time=f"{t0 + _dt.timedelta(seconds=float(win[0][0] / fs)):%Y-%m-%d %H:%M:%S}",
                          machine=man.get("machine", ""))
+            if _is_prox(meta):                  # gap DC de la ventana (Tabular, curso p.15, 446)
+                ch.gap_dc = float(-np.mean(X[i][int(win[0][0]):int(win[-1][1])]) * _gap_scale(meta))
+                ch.gap_unit = unit.split()[0]
         else:
             n = int(min(x.size, 0.5 * fs))
             v = x[-n:]
@@ -264,9 +267,14 @@ def build(rec_dir: str, t_s: Optional[float] = None, n_revs: int = 32, spr: int 
             sweeps.append(Sweep(label=f"{lab} 1X", rpm=rpm_rev.copy(), amp=amp, phase=ph,
                                 unit=unit, source=os.path.basename(rec_dir),
                                 captured_at=t0.isoformat()))
-            for var, vals in (("Direct", pp), ("1X", amp)):
+            # Direct suavizado a ~1 s (el pp de UNA vuelta trae mucho ruido); 1X ya va
+            # promediado vectorialmente; fase 1X para el panel APHT (curso p.71, 94).
+            _k1 = int(max(1, round(float(np.median(rpm_rev)) / 60.0)))
+            _w1 = np.ones(_k1)
+            pp_s = np.convolve(pp, _w1, mode="same") / np.convolve(np.ones(pp.size), _w1, mode="same")
+            for var, vals, uu in (("Direct", pp_s, unit), ("1X", amp, unit), ("1X fase", ph, "°")):
                 trends.append(Trend(label=f"{lab} {var}", bearing=brg, axis=ax,
-                                    machine=man.get("machine", ""), variable=var, unit=unit,
+                                    machine=man.get("machine", ""), variable=var, unit=uu,
                                     times=times, values=vals, speed=rpm_rev.copy(),
                                     valid=np.ones(len(revs), bool),
                                     source=os.path.basename(rec_dir)))
@@ -328,3 +336,59 @@ def manifest_summary(rec_dir: str) -> dict:
         return json.load(open(os.path.join(rec_dir, "manifest.json")))
     except Exception:  # noqa: BLE001
         return {}
+
+
+def cascade(rec_dir: str, label: str, n_spectra: int = 70, revs: int = 16,
+            fmax_cpm: float = 0.0, n_bins: int = 700) -> Dict[str, Any]:
+    """Cascada (curso p.109, 127): espectros del canal `label` a lo largo de la
+    corrida, uno por escalón de velocidad (arranque/parada) o de tiempo (estable).
+    Cada espectro usa `revs` vueltas crudas (ventana Hanning, amplitud pp en la
+    unidad de la sonda) y se lleva a una malla común de 0..fmax_cpm.
+    Devuelve {rpm, t, cpm, amp (n×bins), unit} — listo para dibujar."""
+    man, X, fs = load(rec_dir)
+    metas = man.get("channels", [])
+    ki = next((i for i, c in enumerate(metas) if _is_kph(c)), None)
+    ci = next((i for i, c in enumerate(metas) if disp_name(c.get("name", "")) == label), None)
+    if ki is None or ci is None:
+        return {}
+    revs_t, rpm = _rev_table(pulses(X[ki], fs), fs)
+    if len(revs_t) < revs + 2:
+        return {}
+    k, unit = _scale(metas[ci])
+    x = (X[ci] - np.mean(X[ci])) * k
+    t = revs_t[:, 0] / fs
+    span = float(rpm.max() - rpm.min())
+    step = max(span / max(n_spectra - 10, 1), 25.0)
+    picks = [i for (tt, rr) in nav_samples(t, rpm, step_rpm=step, steady_s=max(2.0, (t[-1] - t[0]) / n_spectra))
+             for i in [int(np.argmin(np.abs(t - tt)))]]
+    picks = sorted(set(i for i in picks if i + revs < len(revs_t)))
+    if len(picks) > n_spectra:
+        picks = [picks[j] for j in np.linspace(0, len(picks) - 1, n_spectra).astype(int)]
+    fmax = float(fmax_cpm) if fmax_cpm else min(fs / 2.56 * 60.0, 4.0 * float(rpm.max()))
+    grid = np.linspace(0.0, fmax, n_bins)
+    rows, rr, tt = [], [], []
+    for i in picks:
+        a, b = int(revs_t[i, 0]), int(revs_t[i + revs, 0])
+        seg = x[a:b] - np.mean(x[a:b])
+        if seg.size < 64:
+            continue
+        w = np.hanning(seg.size)
+        mag = np.abs(np.fft.rfft(seg * w)) / (w.sum() / 2.0) * 2.0      # pp
+        fr = np.fft.rfftfreq(seg.size, 1.0 / fs) * 60.0
+        # máximo por bin (no interpolar) para no perder picos estrechos
+        idx = np.clip(np.searchsorted(grid, fr), 0, n_bins - 1)
+        g = np.zeros(n_bins)
+        np.maximum.at(g, idx, mag)
+        rows.append(g); rr.append(float(np.mean(rpm[i:i + revs]))); tt.append(float(t[i]))
+    if not rows:
+        return {}
+    A, R, T = np.vstack(rows), np.asarray(rr), np.asarray(tt)
+    # Estado estable: todos los espectros a la MISMA velocidad se apilaban encima uno
+    # de otro. Se promedian en UN renglón (componentes estables, p.ej. subsíncrona).
+    top = R >= float(R.max()) * 0.995
+    if top.sum() > 1:
+        keep = ~top
+        A = np.vstack([A[keep], A[top].mean(0)])
+        T = np.concatenate([T[keep], [float(T[top].mean())]])
+        R = np.concatenate([R[keep], [float(R[top].mean())]])
+    return {"rpm": R, "t": T, "cpm": grid, "amp": A, "unit": unit, "steady_avg": int(top.sum())}
