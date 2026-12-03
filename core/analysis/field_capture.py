@@ -449,6 +449,15 @@ def steady_subsync(rec_dir: str, label: str, block_revs: int = 64,
             continue
         ks = int(np.argmax(np.where(m, mag, 0.0)))
         k1 = int(np.argmin(np.abs(fr - r)))
+        # Banda lateral: una subsíncrona f modula al 1X y aparece su imagen en 1X − f
+        # (RK-SIGA-01 10 000 rpm: 2911+7082 = 9993 = 1X). Si el pico está sobre 0.5X y
+        # existe su espejo, la fundamental es la BAJA.
+        if fr[ks] > 0.5 * r:
+            km = int(np.argmin(np.abs(fr - (r - fr[ks]))))
+            lo_, hi_ = max(0, km - 2), min(mag.size, km + 3)
+            kmm = lo_ + int(np.argmax(mag[lo_:hi_]))
+            if mag[kmm] >= 0.3 * mag[ks] and fr[kmm] >= 0.15 * r:
+                ks = kmm
         out["t"].append(float(revs_t[j, 0] / fs))
         out["rpm"].append(r)
         out["sub_cpm"].append(float(fr[ks]))

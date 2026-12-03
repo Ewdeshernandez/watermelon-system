@@ -69,3 +69,14 @@ def test_noise_bump_on_resonance_flank_is_not_a_critical():
     cs = [c for c in detect_critical_speeds(rpm=rpm, amp=amp, phase=phase, measure_raw=True)
           if np.isfinite(c.q_factor)]
     assert len(cs) == 1 and abs(cs[0].rpm - 1900) < 120
+
+
+def test_whirl_drifting_into_critical_is_developing_whip():
+    n = 100
+    t = np.arange(n) * 0.4
+    f = np.r_[np.linspace(2900, 1874, 85), np.full(15, 1874.0)]
+    a = np.r_[np.full(85, 0.4), np.linspace(1.2, 2.0, 15)]
+    r = classify_steady_subsync(t, np.full(n, 9993.0), f, a, np.full(n, 3.6),
+                                first_critical_rpm=1852, unit="mil pp", floor=np.full(n, 0.03))
+    assert r["classification"] == "WHIP" and r["developing"]
+    assert "derivó" in r["narrative"]
