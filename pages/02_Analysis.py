@@ -780,6 +780,30 @@ def _runout_comp(rpm, amp, phase, sr_thr):
     return amp_c, phase_c, srmag, srang, n
 
 
+def _vec_smooth(rpm, amp, phase, bin_rpm: float = 15.0):
+    """Línea de Bode/Polar: bandas FINAS de rpm con promedio VECTORIAL (amplitud y
+    fase juntas) + suavizado vectorial de 3 puntos. Antes: 150 baldes con mediana de
+    amp y fase por separado → la crítica quedaba con ~8 puntos (polígono) y la
+    mediana de fase fallaba al cruzar 0/360. El estado estable colapsa en 1–3 puntos.
+    Solo display: críticas/AF salen del dato refinado. Devuelve (rpm, amp, fase 0-360)."""
+    r = np.asarray(rpm, float); a = np.asarray(amp, float); p = np.asarray(phase, float)
+    m = np.isfinite(r) & np.isfinite(a) & np.isfinite(p)
+    r, a, p = r[m], a[m], p[m]
+    if r.size < 6 or float(r.max()) <= float(r.min()):
+        o = np.argsort(r)
+        return r[o], a[o], p[o] % 360.0
+    z = a * np.exp(1j * np.radians(p))
+    e = np.arange(float(r.min()), float(r.max()) + bin_rpm, bin_rpm)
+    nb = e.size - 1
+    i = np.clip(np.digitize(r, e) - 1, 0, nb - 1)
+    c = np.bincount(i, minlength=nb); ok = c > 0
+    zm = (np.bincount(i, z.real, nb) + 1j * np.bincount(i, z.imag, nb))[ok] / c[ok]
+    rm = np.bincount(i, r, nb)[ok] / c[ok]
+    if zm.size >= 5 and r.size > 2 * zm.size:      # solo si había varias muestras por banda
+        zm = np.r_[zm[0], np.convolve(zm, np.ones(3) / 3, mode="valid"), zm[-1]]
+    return rm, np.abs(zm), np.degrees(np.angle(zm)) % 360.0
+
+
 def _smooth_xy(x, y, nbins: int = 150):
     """Suaviza un barrido ruidoso (muchas muestras por rpm): mediana por balde
     de rpm. Para la línea LIMPIA del Bode (sin la nube de puntos). Solo display —
@@ -1093,27 +1117,29 @@ def _section_rad_max(iid, sweeps, section):
     return hi
 
 
-def _polar_gradient_line(fig, amp, theta, rpm, width=1.8, maxseg=170):
+def _polar_gradient_line(fig, amp, theta, rpm, width=1.8, nbuck=48):
     """Traza polar como LÍNEA coloreada por rpm (gradiente Turbo), SIN puntos
-    marcados (el usuario no quiere dots). Segmentos cortos coloreados + barra de
-    color con marcadores invisibles (solo para la leyenda de velocidad y el hover)."""
+    marcados (el usuario no quiere dots). TODOS los puntos, agrupados en `nbuck`
+    tramos de color contiguos (una traza por tramo; antes 1 traza por segmento y
+    se diezmaba a 170 → polígono). Barra de color con marcadores invisibles."""
     import plotly.colors as _pcol  # noqa: PLC0415
     amp = np.asarray(amp, float); theta = np.asarray(theta, float)
     rpm = np.asarray(rpm, float)
     n = amp.size
     if n < 2:
         return
-    if n > maxseg:
-        _ix = np.linspace(0, n - 1, maxseg).astype(int)
-        amp, theta, rpm = amp[_ix], theta[_ix], rpm[_ix]; n = amp.size
     _rmin, _rmax = float(np.nanmin(rpm)), float(np.nanmax(rpm))
     _rng = (_rmax - _rmin) or 1.0
-    for i in range(n - 1):
-        _t = min(1.0, max(0.0, (0.5 * (rpm[i] + rpm[i + 1]) - _rmin) / _rng))
-        _col = _pcol.sample_colorscale("Turbo", [_t])[0]
-        fig.add_trace(go.Scatterpolar(
-            r=[amp[i], amp[i + 1]], theta=[theta[i], theta[i + 1]], mode="lines",
-            line=dict(color=_col, width=width), hoverinfo="skip", showlegend=False))
+    _b = np.minimum(((rpm - _rmin) / _rng * nbuck).astype(int), nbuck - 1)
+    _st = 0
+    for i in range(1, n + 1):
+        if i == n or _b[i] != _b[_st]:
+            _j = min(i, n - 1)                    # comparte el punto de unión
+            _col = _pcol.sample_colorscale("Turbo", [(_b[_st] + 0.5) / nbuck])[0]
+            fig.add_trace(go.Scatterpolar(
+                r=amp[_st:_j + 1], theta=theta[_st:_j + 1], mode="lines",
+                line=dict(color=_col, width=width), hoverinfo="skip", showlegend=False))
+            _st = i
     # Barra de color (rpm) + hover, con marcadores invisibles (opacity 0).
     fig.add_trace(go.Scatterpolar(
         r=amp, theta=theta, mode="markers", customdata=rpm,
@@ -1145,8 +1171,7 @@ def _build_saved_polar_fig(iid, slab, r, a, p, unit, op, cs, title, rad_override
         s = _dg.get("structured", {}) or {}
     except Exception:  # noqa: BLE001
         s = {}
-    rr, ar = _smooth_xy(r, a)
-    _, pr = _smooth_xy(r, p)
+    rr, ar, pr = _vec_smooth(r, a, p)
     # Escala = override de sección si viene; si no, la data de ESTE sensor. Los
     # anillos ISO se DIBUJAN pero no cambian rad_hi (Plotly los recorta al rango),
     # idéntico al visor en vivo.
@@ -1209,8 +1234,8 @@ def _build_saved_bode_fig(iid, slab, r, a, p, unit, op, se, date=""):
     except Exception:  # noqa: BLE001
         s = {}
     zone = s.get("iso_zone", "—")
-    rr, ar = _smooth_xy(r, a)
-    _rp, pwr = _smooth_xy(r, _unwrap_phase(r, p))
+    rr, ar, _pw0 = _vec_smooth(r, a, p)
+    _rp, pwr = rr, _unwrap_phase(rr, _pw0)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
                         row_heights=[0.42, 0.58], vertical_spacing=0.06)
     fig.add_trace(go.Scatter(x=_rp, y=pwr, mode="lines", name="fase",
@@ -1276,8 +1301,7 @@ def _build_overlay_polar_fig(iid, items, title="Comparación"):
         p = np.asarray(se.get("trajectory_phase") or [], float)
         if r.size < 3 or a.size != r.size:
             continue
-        rr, ar = _smooth_xy(r, a)
-        _, pr = _smooth_xy(r, p)
+        rr, ar, pr = _vec_smooth(r, a, p)
         rad_hi = max(rad_hi, float(np.nanmax(ar)))
         col = _CMP_COLORS[idx % len(_CMP_COLORS)]
         fig.add_trace(go.Scatterpolar(
@@ -1341,9 +1365,9 @@ def _build_overlay_bode_fig(iid, items, title="Comparación"):
         if r.size < 3 or a.size != r.size:
             continue
         unit = se.get("amp_unit", unit)
-        rr, ar = _smooth_xy(r, a)
+        rr, ar, _pw0 = _vec_smooth(r, a, p)
         _ampmax = max(_ampmax, float(np.nanmax(ar)) if len(ar) else 0.0)
-        _rp, pwr = _smooth_xy(r, _unwrap_phase(r, p))
+        _rp, pwr = rr, _unwrap_phase(rr, _pw0)
         col = _CMP_COLORS[idx % len(_CMP_COLORS)]
         fig.add_trace(go.Scatter(x=_rp, y=pwr, mode="lines", name=lbl,
                       line=dict(color=col, width=2.2, shape="spline", smoothing=0.6)),
@@ -3632,9 +3656,8 @@ elif view == "Bode":
                 continue
             fig.add_hrect(y0=lo, y1=hi, line_width=0, fillcolor=_ISO[z],
                           opacity=0.08, row=2, col=1)
-        _phu = _unwrap_phase(sw.rpm, _phc)
-        _rp, _ps = _smooth_xy(sw.rpm, _phu)
-        _ra, _as = _smooth_xy(sw.rpm, _ampc)
+        _ra, _as, _pw0 = _vec_smooth(sw.rpm, _ampc, _phc)
+        _rp, _ps = _ra, _unwrap_phase(_ra, _pw0)
         fig.add_trace(go.Scatter(x=_rp, y=_ps, mode="lines", name="Actual",
                                  line=dict(color=_NAVY, width=2.4, shape="spline",
                                            smoothing=0.6)), row=1, col=1)
@@ -3645,8 +3668,8 @@ elif view == "Bode":
         for _ci, _cs in enumerate(_cmp):
             if _cs["rpm"].size < 3:
                 continue
-            _crp, _cp = _smooth_xy(_cs["rpm"], _unwrap_phase(_cs["rpm"], _cs["phase"]))
-            _cr, _ca = _smooth_xy(_cs["rpm"], _cs["amp"])
+            _cr, _ca, _cp0 = _vec_smooth(_cs["rpm"], _cs["amp"], _cs["phase"])
+            _crp, _cp = _cr, _unwrap_phase(_cr, _cp0)
             _ccol = _TREND_PAL[(_ci + 2) % len(_TREND_PAL)]
             fig.add_trace(go.Scatter(x=_crp, y=_cp, mode="lines", name=_cs["label"],
                           line=dict(color=_ccol, width=1.7, dash="dash")),
@@ -3932,8 +3955,8 @@ elif view == "Polar":
                 fig.add_trace(go.Scatterpolar(r=[b] * len(th), theta=th, mode="lines",
                               line=dict(color=_ISO[z], width=1, dash="dot"),
                               hoverinfo="skip", showlegend=False))
-        _rr, _ar = _smooth_xy(sw.rpm, _ampc)
-        _rp2, _pr = _smooth_xy(sw.rpm, _phc)
+        _rr, _ar, _pr = _vec_smooth(sw.rpm, _ampc, _phc)
+        _rp2 = _rr
         # Escala radial COMPARTIDA por sección (turbina/generador): máx amplitud
         # entre todos los cojinetes de la misma sección en esta captura → 1XD y
         # 2XD (turbina) comparten escala; 5/6 (generador) comparten la suya.
@@ -3946,8 +3969,7 @@ elif view == "Polar":
         for _ci, _cs in enumerate(_cmpp):
             if _cs["rpm"].size < 3:
                 continue
-            _cra, _caa = _smooth_xy(_cs["rpm"], _cs["amp"])
-            _, _cpp = _smooth_xy(_cs["rpm"], _cs["phase"])
+            _cra, _caa, _cpp = _vec_smooth(_cs["rpm"], _cs["amp"], _cs["phase"])
             if len(_caa):
                 _rad_hi = max(_rad_hi, float(np.nanmax(_caa)))
             _ccol = _TREND_PAL[(_ci + 2) % len(_TREND_PAL)]
