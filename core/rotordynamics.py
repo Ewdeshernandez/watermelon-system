@@ -177,6 +177,21 @@ def _phase_change_local(phase_deg: np.ndarray, idx: int, half_window: int) -> fl
     return float(np.abs(np.rad2deg(unwrapped[-1] - unwrapped[0])))
 
 
+def _is_shoulder(amp: np.ndarray, idx: int) -> bool:
+    """True si, hacia algún lado, la amplitud supera amp[idx] antes de caer por
+    debajo de amp[idx]/√2: el pico no tiene media potencia propia."""
+    pk = float(amp[idx]); thr = pk / np.sqrt(2.0)
+    for step in (-1, 1):
+        i = idx + step
+        while 0 <= i < amp.size:
+            if amp[i] > pk:
+                return True
+            if amp[i] <= thr:
+                break
+            i += step
+    return False
+
+
 def _find_peaks_simple(
     y: np.ndarray,
     min_prominence: float = 0.0,
@@ -234,9 +249,13 @@ def _compute_fwhm_at_minus3db(
     peak_amp = float(amp[peak_idx])
     threshold = peak_amp / np.sqrt(2.0)
 
-    # Hacia la izquierda
+    # Hacia la izquierda. Si antes de cruzar el umbral la curva SUPERA el pico, el
+    # cruce no es de este pico (es el flanco de otra resonancia más alta) → sin
+    # ancho: un bulto de ruido junto a la crítica real heredaba su ancho y su Δφ.
     n1 = float("nan")
     for i in range(peak_idx, 0, -1):
+        if amp[i - 1] > peak_amp:
+            break
         if amp[i - 1] <= threshold <= amp[i]:
             x1, x2 = float(rpm[i - 1]), float(rpm[i])
             y1, y2 = float(amp[i - 1]), float(amp[i])
@@ -249,6 +268,8 @@ def _compute_fwhm_at_minus3db(
     # Hacia la derecha
     n2 = float("nan")
     for i in range(peak_idx, n - 1):
+        if amp[i + 1] > peak_amp:
+            break
         if amp[i] >= threshold >= amp[i + 1]:
             x1, x2 = float(rpm[i]), float(rpm[i + 1])
             y1, y2 = float(amp[i]), float(amp[i + 1])
@@ -372,6 +393,11 @@ def detect_critical_speeds(
         peak_rpm = float(rpm[p])
 
         n1, n2, fwhm = _compute_fwhm_at_minus3db(rpm, amp_smooth, p)
+
+        # Filtro 0: hombro. Si por un lado la curva sube por encima de este pico
+        # antes de caer a -3 dB, es un bulto en el flanco de otra resonancia.
+        if _is_shoulder(amp_smooth, p):
+            continue
 
         # Filtro 1: prominencia ya validada en _find_peaks_simple
 
