@@ -149,17 +149,59 @@ def _inst_cfg(iid):
 _ISO = {"A": "#1f9d55", "B": "#84cc16", "C": "#e8890c", "D": "#dc3545", "—": "#8090a6"}
 
 
+def _bin_sweep(rpm, amp, phase, nbins: int = 150):
+    """Barrido de MUCHAS muestras (una por vuelta: miles) → ≤ nbins puntos por banda
+    de rpm con promedio VECTORIAL (amplitud y fase coherentes). El detector de
+    críticas trataba el ruido vuelta a vuelta como resonancias (27 «críticas» con
+    Q de 40 en el rotor kit); la curva dibujada no cambia, solo el diagnóstico."""
+    r, a, p = (np.asarray(x, float) for x in (rpm, amp, phase))
+    m = np.isfinite(r) & np.isfinite(a) & np.isfinite(p)
+    r, a, p = r[m], a[m], p[m]
+    if r.size <= nbins * 2:
+        return r, a, p
+    edges = np.linspace(r.min(), r.max(), nbins + 1)
+    idx = np.clip(np.digitize(r, edges) - 1, 0, nbins - 1)
+    z = a * np.exp(-1j * np.radians(p))
+    cnt = np.bincount(idx, minlength=nbins)
+    zs = np.bincount(idx, weights=z.real, minlength=nbins) + 1j * np.bincount(idx, weights=z.imag, minlength=nbins)
+    rs = np.bincount(idx, weights=r, minlength=nbins)
+    ok = cnt > 0
+    zm, rm = zs[ok] / cnt[ok], rs[ok] / cnt[ok]
+    return rm, np.abs(zm), (-np.degrees(np.angle(zm))) % 360.0
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def _sweep_diag(rpm_t, amp_t, phase_t, op_rpm, group, mtype, unit, label):
     from core.diagnostics import build_polar_diagnostics_rotordyn
-    return build_polar_diagnostics_rotordyn(
-        rpm=np.array(rpm_t, float), amp=np.array(amp_t, float),
-        phase=np.array(phase_t, float), operating_rpm=float(op_rpm),
+    _rb, _ab, _pb = _bin_sweep(rpm_t, amp_t, phase_t)
+    d = build_polar_diagnostics_rotordyn(
+        rpm=_rb, amp=_ab,
+        phase=_pb, operating_rpm=float(op_rpm),
         machine_group=group, amp_unit=unit, measurement_type=mtype,
         analysis_label=label)
+    # Los límites ISO del diagnóstico vienen en µm pp; Bode/Polar los DIBUJAN sobre
+    # la data en su unidad medida → en mil pp quedaban 25.4× fuera de escala.
+    if "mil" in str(unit).lower():
+        st_ = dict(d.get("structured", {}) or {})
+        for k in ("iso_boundary_AB", "iso_boundary_BC", "iso_boundary_CD"):
+            if st_.get(k):
+                st_[k] = float(st_[k]) / 25.4
+        d = {**d, "structured": st_}
+    return d
 
 
 def _diag_panel(diag, zone, zc):
+    # Norma: la de la máquina en Machines. Sin norma configurada (p.ej. un rotor kit /
+    # banco de pruebas) las zonas ISO 20816-2 y márgenes API 684 son solo REFERENCIA.
+    try:
+        from core.rd_figures import config_setup as _cfgs
+        _ms = _cfgs(cur_iid) if cur_iid else None
+        _norm = (getattr(getattr(_ms, "machine", None), "iso_norm", "") or "").strip() if _ms else ""
+        if _ms is not None and not _norm:
+            st.caption("⬤ Esta máquina no tiene norma configurada en Machines: la zona ISO 20816-2 "
+                       "(turbinas > 40 MW) y los márgenes API 684 de abajo son solo una referencia.")
+    except Exception:  # noqa: BLE001
+        pass
     s = diag.get("structured", {})
     crits = s.get("criticals", [])
     crit_html = ""
@@ -535,7 +577,7 @@ if _rpm_gen and (not _rpm_turb or abs(_rpm_gen - _rpm_turb) > 50):
     _n2 = _sec_name("5", "generador" if _is_sgt_rec else "")
     _kph.append(f"Keyphasor 2{f' ({_n2})' if _n2 else ''} {_rpm_gen:,.0f} rpm")
 st.caption(f"Registro · {rec.name}  ·  {len(rec.channels)} canal(es)  ·  "
-           f"{len(rec.bearings)} cojinete(s) con par X/Y"
+           f"{len(rec.bearings)} cojinete(s) con par Y/X"
            + ("  ·  " + " · ".join(_kph) if _kph
               else (f"  ·  {_rpm:.0f} rpm" if _rpm else "")))
 
@@ -2955,7 +2997,7 @@ elif view == "Órbita":
                 f"font:700 11px IBM Plex Mono'>FORMA</span>  <b>{d['shp']}.</b>"
                 f"<div style='color:#3a4c66;font-size:12.5px;margin-top:5px'>Elipticidad "
                 f"{d['ellip']:.2f} (1 = círculo · 0 = línea) · eje mayor {d['major']:.1f} {_u} · "
-                f"menor {d['minor']:.1f} {_u} · Smax {d['smax']:.1f} {_u}. Círculo = solo "
+                f"menor {d['minor']:.1f} {_u} · Smax {d['smax']:.1f} {_u.replace(' pp', '')} (0-pico). Círculo = solo "
                 f"desbalance con rigidez igual; elíptica/plana = precarga o rigidez desigual "
                 f"(desalineación). Punto verde = keyphasor · CW/CCW (esquina) = giro real."
                 f"</div></div>", unsafe_allow_html=True)
@@ -3342,6 +3384,9 @@ elif view == "Shaft Centerline":
         _scl_out = bool(_is_gap and rad > 0 and _ext > rad * 1.02)
         if _scl_out:
             _axr = max(_axr, _ext * 1.12)
+            # ε no es válido con un claro que no corresponde: no afirmar «contacto».
+            status, color = "CLARO NO CORRESPONDE · ε NO VÁLIDO", "#94a3b8"
+            _no_clr = True
         fig.update_xaxes(title=_xl, scaleanchor="y", scaleratio=1, zeroline=True,
                          range=[-_axr, _axr])
         fig.update_yaxes(title=_yl, zeroline=True, range=[-_axr, _axr])
@@ -3629,13 +3674,14 @@ elif view == "Bode":
             st.plotly_chart(_figb, use_container_width=True, config=_NOBAR)
         _download_fig_button(fig, _vfile(f"Bode {sw.label}"), key="bode")
 
-        # --- Split crítico (plano V vs H) + forma modal / precarga (Bently 5-10) ---
+        # --- Split crítico (plano Y vs X) + forma modal / precarga (Bently 5-10) ---
         import re as _re2
         _mm = _re2.match(r"\s*(\d+)\s*([XY])", (sw.label or "").upper())
         if _mm and _showc:
             _bn2, _pl = _mm.group(1), _mm.group(2)
             _oth = "Y" if _pl == "X" else "X"
-            _plane = {"X": "horizontal", "Y": "vertical"}
+            # sondas a 45° → los planos son Y / X de la sonda, no vertical/horizontal
+            _plane = {"X": f"X ({_bn2}XD)", "Y": f"Y ({_bn2}YD)"}
             _sib = next((w for w in getattr(rec, "sweeps", [])
                          if _re2.match(rf"\s*{_bn2}\s*{_oth}", (w.label or "").upper())),
                         None)
@@ -3646,7 +3692,10 @@ elif view == "Bode":
                     _sr3 = np.asarray(_sib.rpm, float)
                     _thr3 = float(_sr3.min() + 0.05 * (_sr3.max() - _sr3.min()))
                     _ac3, _pc3, *_ = _runout_comp(_sr3, _sib.amp, _sib.phase, _thr3)
-                    _sc = _dcs(rpm=_sr3, amp=_ac3, phase=_pc3)
+                    # mismo binning vectorial que el plano mostrado (una muestra por
+                    # vuelta → el detector veía ruido como críticas).
+                    _rb3, _ab3, _pb3 = _bin_sweep(_sr3, _ac3, _pc3)
+                    _sc = _dcs(rpm=_rb3, amp=_ab3, phase=_pb3)
                     # la crítica más PROMINENTE (mayor amplitud), no la más baja
                     # (que suele ser un pico espurio de ruido).
                     _sc = [c for c in _sc if np.isfinite(getattr(c, "q_factor", np.nan))
@@ -3664,11 +3713,11 @@ elif view == "Bode":
                             f"(Δ {_d:.0f}%). El plano **{_plane[_stiff]}** es más RÍGIDO "
                             f"(crítica más alta) → anisotropía de soporte / precarga.")
                 else:
-                    st.caption(f"Crítica V≈H ({_this_ncr:.0f}/{_sib_ncr:.0f} rpm, "
+                    st.caption(f"Crítica Y≈X ({_this_ncr:.0f}/{_sib_ncr:.0f} rpm, "
                                f"Δ {_d:.0f}%) → soporte ~isotrópico, sin split marcado.")
             elif _sib is None:
                 st.caption(f"Split crítico: sube también el plano {_oth} del cojinete "
-                           f"{_bn2} ({_bn2}{_oth}D) para comparar rigidez V vs H.")
+                           f"{_bn2} ({_bn2}{_oth}D) para comparar rigidez Y vs X.")
             # Forma modal / precarga
             _dphi = float(_showc[0].get("phase_change_deg", 0))
             if _dphi and _dphi < 130:
@@ -3885,7 +3934,7 @@ elif view == "Polar":
         if _rings_off:
             st.caption(f"Escala radial ajustada a la data (máx ≈ {_rad_hi:.0f} "
                        f"{unit}). Anillos ISO {', '.join(_rings_off)} quedan fuera de "
-                       "escala (la vibración está muy por debajo del límite).")
+                       "escala (la vibración no alcanza ese límite).")
         if _hs_ph is not None:
             _ncr_txt = f" (Ncrit ≈ {float(_pcrit[0].get('rpm', 0)):.0f} rpm)"
             _cand_txt = (" · ⚠ Ncrit CANDIDATA (baja confianza): el detector no la "
@@ -3935,7 +3984,9 @@ elif view == "Polar":
         _cap = (getattr(sw, "captured_at", "") or "")[:10]
         _save_snapshot_ui(_mk_polar, key=f"polar_{sw.label}", default_rpm=float(op),
                           default_label=(f"{sw.label} · {_cap}" if _cap else ""))
-        _sec_txt = "turbina" if _sec == "driver" else "generador"
+        _sec_txt = _sec_name("1" if _sec == "driver" else "5",
+                             (("turbina" if _sec == "driver" else "generador") if _is_sgt_rec
+                              else ("conductora" if _sec == "driver" else "conducida")))
         st.caption(f"Radio = amplitud ({unit}) · ángulo = fase · color = rpm · "
                    "anillos punteados = límites ISO 20816-2 (A/B/C). Escala radial "
                    f"**compartida por la sección {_sec_txt}** (máx {_rad_hi:.0f} "

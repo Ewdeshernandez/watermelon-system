@@ -361,14 +361,19 @@ def cascade(rec_dir: str, label: str, n_spectra: int = 70, revs: int = 16,
     step = max(span / max(n_spectra - 10, 1), 25.0)
     picks = [i for (tt, rr) in nav_samples(t, rpm, step_rpm=step, steady_s=max(2.0, (t[-1] - t[0]) / n_spectra))
              for i in [int(np.argmin(np.abs(t - tt)))]]
-    picks = sorted(set(i for i in picks if i + revs < len(revs_t)))
+    # ventana por espectro: ≥ `revs` vueltas y ≥ ~0.6 s, para resolver bien la
+    # subsíncrona (16 vueltas a 9 000 rpm = 0.1 s → bloques de ~570 cpm; ahora ~100).
+    def _nrev(i):
+        f1 = float(rpm[i]) / 60.0
+        return int(max(revs, np.ceil(0.6 * f1)))
+    picks = sorted(set(i for i in picks if i + _nrev(i) < len(revs_t)))
     if len(picks) > n_spectra:
         picks = [picks[j] for j in np.linspace(0, len(picks) - 1, n_spectra).astype(int)]
     fmax = float(fmax_cpm) if fmax_cpm else min(fs / 2.56 * 60.0, 4.0 * float(rpm.max()))
     grid = np.linspace(0.0, fmax, n_bins)
     rows, rr, tt = [], [], []
     for i in picks:
-        a, b = int(revs_t[i, 0]), int(revs_t[i + revs, 0])
+        a, b = int(revs_t[i, 0]), int(revs_t[i + _nrev(i), 0])
         seg = x[a:b] - np.mean(x[a:b])
         if seg.size < 64:
             continue
@@ -379,7 +384,7 @@ def cascade(rec_dir: str, label: str, n_spectra: int = 70, revs: int = 16,
         idx = np.clip(np.searchsorted(grid, fr), 0, n_bins - 1)
         g = np.zeros(n_bins)
         np.maximum.at(g, idx, mag)
-        rows.append(g); rr.append(float(np.mean(rpm[i:i + revs]))); tt.append(float(t[i]))
+        rows.append(g); rr.append(float(np.mean(rpm[i:i + _nrev(i)]))); tt.append(float(t[i]))
     if not rows:
         return {}
     A, R, T = np.vstack(rows), np.asarray(rr), np.asarray(tt)

@@ -509,7 +509,7 @@ def orbit_row(bb, d) -> list:
     u = bb.x.unit or "µm"
     return [bb.name, f"{d['rpm']:,.0f}" if d["rpm"] else "—", d["precd"],
             f"{d['rot_api']} ({d['maq']})", f"{d['major']:.1f} {u}",
-            f"{d['minor']:.1f} {u}", f"{d['ellip']:.2f}", f"{d['smax']:.1f} {u}"]
+            f"{d['minor']:.1f} {u}", f"{d['ellip']:.2f}", f"{d['smax']:.1f} {_inst_unit(u)}"]   # Smax = 0-pico
 
 
 __all__ = [
