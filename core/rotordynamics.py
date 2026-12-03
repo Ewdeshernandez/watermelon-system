@@ -302,6 +302,8 @@ def detect_critical_speeds(
     max_fwhm_fraction: float = 0.30,
     min_q_factor: float = 1.5,
     measure_raw: bool = False,
+    raw: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+    fine_bin_rpm: float = 20.0,
 ) -> List[CriticalSpeed]:
     """
     Detecta velocidades críticas a partir de un Bode (amplitud + fase
@@ -455,6 +457,14 @@ def detect_critical_speeds(
                 peak_amp, peak_rpm = float(amp[p_m]), float(rpm[p_m])
                 n1, n2, fwhm = r1, r2, rf
                 q_factor = peak_rpm / fwhm
+            # Refinamiento LOCAL sobre los vectores por vuelta: las bandas globales
+            # (~66 rpm) son del orden del ancho a -3 dB → aplanan el pico y Q
+            # salía ~15-20 % bajo. Bandas finas solo alrededor de la crítica.
+            if raw is not None and np.isfinite(fwhm) and fwhm > 0:
+                ref = _refine_critical_fine(raw, peak_rpm, fwhm, fine_bin_rpm)
+                if ref is not None:
+                    peak_rpm, peak_amp, n1, n2, fwhm = ref
+                    q_factor = peak_rpm / fwhm
 
         # Confianza: combinación de prominencia relativa y cambio de fase
         prominence_score = min(1.0, peak_amp / amp_max_global)
@@ -477,6 +487,47 @@ def detect_critical_speeds(
         )
 
     return criticals
+
+
+def _refine_critical_fine(raw, peak_rpm: float, fwhm: float, bin_rpm: float = 20.0,
+                          min_count: int = 2):
+    """Re-mide pico y ancho a -3 dB con bandas FINAS (promedio vectorial) en
+    ±4·FWHM alrededor de una crítica ya detectada. `raw` = (rpm, amp, fase) por
+    vuelta (fase = retraso en grados). Devuelve (rpm, amp, n1, n2, fwhm) o None."""
+    try:
+        r, a, ph = (np.asarray(x, float) for x in raw)
+    except Exception:  # noqa: BLE001
+        return None
+    ok = np.isfinite(r) & np.isfinite(a) & np.isfinite(ph)
+    r, a, ph = r[ok], a[ok], ph[ok]
+    lo, hi = peak_rpm - 4.0 * fwhm, peak_rpm + 4.0 * fwhm
+    m = (r >= lo) & (r <= hi)
+    if m.sum() < 20:
+        return None
+    r, z = r[m], a[m] * np.exp(-1j * np.radians(ph[m]))
+    edges = np.arange(lo, hi + bin_rpm, bin_rpm)
+    nb = edges.size - 1
+    if nb < 8:
+        return None
+    idx = np.clip(np.digitize(r, edges) - 1, 0, nb - 1)
+    cnt = np.bincount(idx, minlength=nb)
+    keep = cnt >= min_count
+    if keep.sum() < 8:
+        return None
+    zs = (np.bincount(idx, weights=z.real, minlength=nb)
+          + 1j * np.bincount(idx, weights=z.imag, minlength=nb))[keep] / cnt[keep]
+    rs = np.bincount(idx, weights=r, minlength=nb)[keep] / cnt[keep]
+    am = np.abs(zs)
+    k = int(np.argmax(am))
+    if k == 0 or k == am.size - 1:
+        return None
+    n1, n2, f = _compute_fwhm_at_minus3db(rs, am, k)
+    if not (np.isfinite(f) and f > 0):
+        return None
+    # cordura: el refinamiento no puede mover la crítica fuera de su banda original
+    if abs(rs[k] - peak_rpm) > fwhm or not (0.4 * fwhm <= f <= 1.5 * fwhm):
+        return None
+    return float(rs[k]), float(am[k]), float(n1), float(n2), float(f)
 
 
 # =============================================================

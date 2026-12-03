@@ -80,3 +80,45 @@ def test_whirl_drifting_into_critical_is_developing_whip():
                                 first_critical_rpm=1852, unit="mil pp", floor=np.full(n, 0.03))
     assert r["classification"] == "WHIP" and r["developing"]
     assert "derivó" in r["narrative"]
+
+
+def test_zone_d_by_amplitude_not_called_insufficient_margin():
+    """Crítica lejos de op (margen API 684 sobrado) pero pico en zona D:
+    el titular NO puede decir 'margen insuficiente'."""
+    from core.diagnostics import build_polar_diagnostics_rotordyn
+    rpm = np.linspace(200, 10000, 400)
+    wn, z = 2000.0, 0.045
+    r = rpm / wn
+    h = (r ** 2) / np.sqrt((1 - r ** 2) ** 2 + (2 * z * r) ** 2)
+    amp = 1.5 * h  # pico ~16.7 mil pp → zona D ISO 20816-2
+    ph = np.degrees(np.arctan2(2 * z * r, 1 - r ** 2))
+    d = build_polar_diagnostics_rotordyn(rpm=rpm, amp=amp, phase=ph, operating_rpm=10000,
+                                         machine_group="group2", amp_unit="mil pp")
+    assert "insuficiente" not in d["headline"]
+    assert "zona D" in d["headline"]
+
+
+def test_fine_refinement_recovers_q_lost_by_wide_bins():
+    """Barrido por vuelta con crítica angosta (Q real 15): bandas globales de ~66 rpm
+    aplanan el pico; el refinamiento local con los vectores por vuelta lo recupera."""
+    from core.rotordynamics import detect_critical_speeds
+    rng = np.random.default_rng(3)
+    wn, z = 2000.0, 1 / 30.0  # Q = 1/(2ζ) = 15
+    r = np.sort(rng.uniform(150, 10000, 40000))
+    rr = r / wn
+    h = rr ** 2 / ((1 - rr ** 2) + 2j * z * rr)
+    v = 1.2 * h + 0.03 * (rng.normal(size=r.size) + 1j * rng.normal(size=r.size))
+    amp, ph = np.abs(v), (np.degrees(np.angle(v))) % 360   # fase = retraso
+    nb = 150
+    e = np.linspace(r.min(), r.max(), nb + 1)
+    i = np.clip(np.digitize(r, e) - 1, 0, nb - 1)
+    zz = amp * np.exp(-1j * np.radians(ph))
+    c = np.bincount(i, minlength=nb)
+    zm = (np.bincount(i, zz.real, nb) + 1j * np.bincount(i, zz.imag, nb)) / c
+    rb, ab, pb = np.bincount(i, r, nb) / c, np.abs(zm), (-np.degrees(np.angle(zm))) % 360
+    q_bin = max(detect_critical_speeds(rpm=rb, amp=ab, phase=pb, measure_raw=True),
+                key=lambda c: c.amp_peak).q_factor
+    q_ref = max(detect_critical_speeds(rpm=rb, amp=ab, phase=pb, measure_raw=True,
+                                       raw=(r, amp, ph)), key=lambda c: c.amp_peak).q_factor
+    assert abs(q_ref - 15) < abs(q_bin - 15)
+    assert abs(q_ref - 15) / 15 < 0.10

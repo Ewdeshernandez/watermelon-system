@@ -407,6 +407,7 @@ def build_polar_diagnostics_rotordyn(
     custom_thresholds: Optional[Tuple[float, float, float]] = None,
     profile_label: Optional[str] = None,
     critical_measure_raw: bool = False,
+    critical_raw=None,
 ) -> Dict[str, Any]:
     """
     Builder de narrativa diagnóstica para análisis rpm-amp-phase
@@ -440,10 +441,15 @@ def build_polar_diagnostics_rotordyn(
     phase = np.asarray(phase, dtype=float)
 
     criticals = detect_critical_speeds(rpm=rpm, amp=amp, phase=phase,
-                                       measure_raw=critical_measure_raw)
+                                       measure_raw=critical_measure_raw,
+                                       raw=critical_raw)
 
     # ISO 20816-2 zone para el peak global de la corrida
     peak_amp_csv = float(np.nanmax(amp)) if amp.size else 0.0
+    # el pico de una crítica refinada (vectores por vuelta) puede superar al de la
+    # curva por bandas: el texto no puede citar dos "máximos" distintos.
+    if criticals:
+        peak_amp_csv = max(peak_amp_csv, max(float(c.amp_peak) for c in criticals))
     peak_amp_um, conversion_note = _amp_unit_to_um_pp(peak_amp_csv, amp_unit)
     # Ciclo 23.349 — Blindaje: si la clasificación ISO falla por config
     # incompleta (perfil 'custom' sin umbrales, combinación de tabla no
@@ -482,19 +488,31 @@ def build_polar_diagnostics_rotordyn(
     confirmed = [(cs, m) for cs, m in api_evals if cs.phase_change_deg >= 90.0]
     candidates_only = [(cs, m) for cs, m in api_evals if cs.phase_change_deg < 90.0]
     any_non_compliant = any(not m.compliant for _, m in api_evals)
-    any_danger = any(m.zone == "DANGER" for _, m in api_evals) or iso_eval.zone == "D"
+    api_danger = any(m.zone == "DANGER" for _, m in api_evals)
+    iso_danger = iso_eval.zone == "D"
+    any_danger = api_danger or iso_danger
 
     # =============================================================
     # HEADLINE
     # =============================================================
     if not criticals:
         headline = "Respuesta polar sin velocidades críticas detectadas en el rango medido"
-    elif any_danger:
+    elif api_danger:
         worst = max(api_evals, key=lambda x: x[1].required_margin_pct - x[1].actual_margin_pct)
         cs, m = worst
         headline = (
             f"Crítica con margen API 684 insuficiente en {cs.rpm:.0f} rpm "
             f"(Q={cs.q_factor:.2f}, margen actual {m.actual_margin_pct:.1f}% vs requerido {m.required_margin_pct:.1f}%)"
+        )
+    elif iso_danger:
+        # Zona D por AMPLITUD (pico de la corrida), no por margen: el margen API
+        # 684 puede ser conforme. No decir "margen insuficiente" (contradicción).
+        cs, m = max(api_evals, key=lambda x: x[0].amp_peak)
+        verdict = "conforme" if m.compliant else "NO conforme"
+        headline = (
+            f"Amplitud en zona D al cruzar la crítica de {cs.rpm:.0f} rpm "
+            f"(Q={cs.q_factor:.2f}; margen API 684 {m.actual_margin_pct:.1f}% vs "
+            f"requerido {m.required_margin_pct:.1f}%, {verdict})"
         )
     elif confirmed:
         cs, m = confirmed[0]
@@ -612,7 +630,20 @@ def build_polar_diagnostics_rotordyn(
     # =============================================================
     # ACTION — intro en prosa + lista numerada
     # =============================================================
-    if any_danger:
+    if iso_danger and not api_danger and criticals:
+        intro = (
+            "El margen de separación API 684 es adecuado, pero la amplitud al cruzar la "
+            "crítica alcanza la zona D. El riesgo está en el paso por la resonancia "
+            "(roce contra el claro), no en la operación sostenida. Acciones:"
+        )
+        items = [
+            "No permanecer dentro de la banda de la crítica (±FWHM); cruzarla con aceleración continua en arranques y paradas.",
+            "Reducir el desbalance residual (balanceo de campo): la amplitud de paso es proporcional al desbalance × Q.",
+            "Comparar la amplitud de paso contra el claro diametral del cojinete (Machines → Bearings) para descartar roce.",
+            f"Correlacionar la {analysis_response_term} con datos de {complementary_descriptor}, órbita filtrada 1X y shaft centerline.",
+            "Repetir el arranque tras la corrección y comparar Q y amplitud de paso contra esta corrida.",
+        ]
+    elif any_danger:
         intro = (
             "Dada la severidad de la condición detectada, se requiere acción inmediata "
             "antes de continuar la operación de la unidad. Las medidas a ejecutar, en "
