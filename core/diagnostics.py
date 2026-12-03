@@ -316,7 +316,9 @@ def _build_api684_paragraph(cs, m, operating_rpm: float) -> str:
     if m.compliant:
         excess = m.actual_margin_pct - m.required_margin_pct
         return (
-            f"Con factor Q de {cs.q_factor:.2f}, API 684 exige un margen mínimo de "
+            f"Con factor Q de {cs.q_factor:.2f}, API 684 (criterio API 617: SM = "
+            f"{'10 + ' if cs.rpm > operating_rpm else ''}17·(1 − 1/(AF − 1.5)) para una crítica "
+            f"{'sobre' if cs.rpm > operating_rpm else 'bajo'} la operación) exige un margen mínimo de "
             f"separación de {m.required_margin_pct:.1f}% respecto a la velocidad operativa. "
             f"El margen actual es {m.actual_margin_pct:.1f}% ({excess:+.1f}% sobre el "
             f"mínimo requerido), por lo que la condición se considera conforme con la norma."
@@ -324,8 +326,8 @@ def _build_api684_paragraph(cs, m, operating_rpm: float) -> str:
 
     deficit = m.required_margin_pct - m.actual_margin_pct
     return (
-        f"Con factor Q de {cs.q_factor:.2f}, API 684 exige un margen mínimo de separación "
-        f"de {m.required_margin_pct:.1f}% respecto a la velocidad operativa. El margen "
+        f"Con factor Q de {cs.q_factor:.2f}, API 684 (criterio API 617) exige un margen mínimo "
+        f"de separación de {m.required_margin_pct:.1f}% respecto a la velocidad operativa. El margen "
         f"actual es solamente {m.actual_margin_pct:.1f}%, lo cual representa un déficit de "
         f"{deficit:.1f}% sobre el mínimo requerido y constituye una NO CONFORMIDAD con la "
         f"norma. El rotor opera demasiado cerca de una resonancia con factor de "
@@ -451,6 +453,20 @@ def build_polar_diagnostics_rotordyn(
     if criticals:
         peak_amp_csv = max(peak_amp_csv, max(float(c.amp_peak) for c in criticals))
     peak_amp_um, conversion_note = _amp_unit_to_um_pp(peak_amp_csv, amp_unit)
+    # ISO 20816 evalúa el ESTADO ESTABLE a velocidad de operación, no el pico de un
+    # transitorio (paso por la crítica). Amplitud de operación = mediana del tramo
+    # final a ≥97 % de la máxima velocidad medida.
+    _fin = np.isfinite(rpm) & np.isfinite(amp)
+    if _fin.any():
+        _rtop = float(np.max(rpm[_fin]))
+        _sel = _fin & (rpm >= 0.97 * _rtop)
+        op_amp_csv = float(np.median(amp[_sel])) if _sel.any() else float(amp[_fin][-1])
+        # rpm por vuelta viene cuantizado (9901/10000/10101): mostrar la mediana del tramo
+        _rtop = float(np.median(rpm[_sel])) if _sel.any() else _rtop
+    else:
+        _rtop, op_amp_csv = 0.0, 0.0
+    op_reached = bool(operating_rpm > 0 and _rtop >= 0.88 * operating_rpm)
+    op_amp_um, op_conversion_note = _amp_unit_to_um_pp(op_amp_csv, amp_unit)
     # Ciclo 23.349 — Blindaje: si la clasificación ISO falla por config
     # incompleta (perfil 'custom' sin umbrales, combinación de tabla no
     # soportada, etc.), NO tumbar el módulo Bode/Polar. Se reintenta con un
@@ -458,7 +474,7 @@ def build_polar_diagnostics_rotordyn(
     # gráfica y el resto del diagnóstico siempre se generen.
     try:
         iso_eval = iso_20816_zone_multipart(
-            amplitude=peak_amp_um,
+            amplitude=op_amp_um,
             iso_part=iso_part,
             machine_group=machine_group,
             measurement_type=measurement_type,
@@ -467,7 +483,7 @@ def build_polar_diagnostics_rotordyn(
         )
     except Exception:
         iso_eval = iso_20816_zone_multipart(
-            amplitude=peak_amp_um,
+            amplitude=op_amp_um,
             iso_part="20816-2",
             machine_group="group2",
             measurement_type="shaft_displacement",
@@ -491,6 +507,10 @@ def build_polar_diagnostics_rotordyn(
     api_danger = any(m.zone == "DANGER" for _, m in api_evals)
     iso_danger = iso_eval.zone == "D"
     any_danger = api_danger or iso_danger
+    # paso por la resonancia por encima del límite C/D (transitorio: no es zona ISO,
+    # se informa aparte y se juzga contra el claro)
+    _cd_um = float(getattr(iso_eval, "boundary_CD", 0) or 0)
+    crossing_high = bool(criticals) and _cd_um > 0 and peak_amp_um > _cd_um
 
     # =============================================================
     # HEADLINE
@@ -505,14 +525,19 @@ def build_polar_diagnostics_rotordyn(
             f"(Q={cs.q_factor:.2f}, margen actual {m.actual_margin_pct:.1f}% vs requerido {m.required_margin_pct:.1f}%)"
         )
     elif iso_danger:
-        # Zona D por AMPLITUD (pico de la corrida), no por margen: el margen API
-        # 684 puede ser conforme. No decir "margen insuficiente" (contradicción).
+        headline = (
+            f"Amplitud en zona D a velocidad de operación ({op_amp_csv:.2f} {amp_unit} "
+            f"a {_rtop:.0f} rpm)"
+        )
+    elif crossing_high:
+        # Paso por la crítica sobre el límite C/D: el margen API 684 puede ser
+        # conforme. No decir "margen insuficiente" (contradicción).
         cs, m = max(api_evals, key=lambda x: x[0].amp_peak)
         verdict = "conforme" if m.compliant else "NO conforme"
         headline = (
-            f"Amplitud en zona D al cruzar la crítica de {cs.rpm:.0f} rpm "
-            f"(Q={cs.q_factor:.2f}; margen API 684 {m.actual_margin_pct:.1f}% vs "
-            f"requerido {m.required_margin_pct:.1f}%, {verdict})"
+            f"Paso por la crítica de {cs.rpm:.0f} rpm sobre el límite C/D "
+            f"({peak_amp_csv:.2f} {amp_unit}, Q={cs.q_factor:.2f}); margen API 684 "
+            f"{m.actual_margin_pct:.1f}% vs requerido {m.required_margin_pct:.1f}%, {verdict}"
         )
     elif confirmed:
         cs, m = confirmed[0]
@@ -617,24 +642,36 @@ def build_polar_diagnostics_rotordyn(
         if iso_part == "custom"
         else f"ISO {iso_part}"
     )
-    paragraphs.append(
-        f"En cuanto a la severidad de vibración del peak global de la corrida, la amplitud "
-        f"máxima medida es de {conversion_note}, valor que cae dentro de la zona "
-        f"{iso_eval.zone} según {iso_short} correspondiente a "
+    _op_where = (f"a velocidad de operación ({_rtop:.0f} rpm)" if op_reached
+                 else f"a la máxima velocidad medida ({_rtop:.0f} rpm, la corrida no llegó "
+                      f"a la nominal de {operating_rpm:.0f} rpm)")
+    _iso_txt = (
+        f"En cuanto a la severidad según {iso_short}, que evalúa el estado estable, la "
+        f"amplitud {_op_where} es de {op_conversion_note}, valor que cae dentro de la zona "
+        f"{iso_eval.zone}, correspondiente a "
         f"{iso_eval.zone_description.lower().rstrip('.')}. Para esta combinación de máquina "
         f"y velocidad operativa, los umbrales aplicados son {thresholds_str}."
     )
+    if criticals:
+        _cd_csv = (peak_amp_csv * _cd_um / peak_amp_um) if peak_amp_um > 0 and _cd_um > 0 else 0.0
+        _ratio = (f", {peak_amp_um / _cd_um:.1f} veces el límite C/D" if _cd_um > 0 else "")
+        _iso_txt += (
+            f" El paso por la resonancia alcanzó {conversion_note}{_ratio}: es un transitorio "
+            f"que la tabla de zonas no evalúa; se juzga contra el claro del cojinete "
+            f"(riesgo de roce) y se reduce cruzando la crítica sin detenerse y balanceando."
+        )
+    paragraphs.append(_iso_txt)
 
     detail = "\n\n".join(paragraphs)
 
     # =============================================================
     # ACTION — intro en prosa + lista numerada
     # =============================================================
-    if iso_danger and not api_danger and criticals:
+    if crossing_high and not any_danger:
         intro = (
-            "El margen de separación API 684 es adecuado, pero la amplitud al cruzar la "
-            "crítica alcanza la zona D. El riesgo está en el paso por la resonancia "
-            "(roce contra el claro), no en la operación sostenida. Acciones:"
+            "El margen de separación API 684 es adecuado y la operación sostenida no está "
+            "en zona D, pero el paso por la crítica supera el límite C/D. El riesgo está "
+            "en el paso por la resonancia (roce contra el claro). Acciones:"
         )
         items = [
             "No permanecer dentro de la banda de la crítica (±FWHM); cruzarla con aceleración continua en arranques y paradas.",
@@ -658,7 +695,7 @@ def build_polar_diagnostics_rotordyn(
         ]
     elif iso_eval.zone == "C":
         intro = (
-            "La amplitud de vibración medida ubica al equipo en zona C de ISO 20816-2:2017, "
+            "La amplitud de vibración a velocidad de operación ubica al equipo en zona C de ISO 20816-2:2017, "
             "donde la operación está permitida pero con margen dinámico reducido. Se "
             "recomiendan las siguientes acciones de seguimiento y control:"
         )
@@ -719,6 +756,10 @@ def build_polar_diagnostics_rotordyn(
         "amp_unit_csv": amp_unit,
         "peak_amp_csv": peak_amp_csv,
         "peak_amp_um_pp": peak_amp_um,
+        "op_amp_csv": op_amp_csv,
+        "op_amp_um_pp": op_amp_um,
+        "op_rpm_measured": _rtop,
+        "crossing_over_cd": crossing_high,
         "iso_zone": iso_eval.zone,
         "iso_boundary_AB": iso_eval.boundary_AB,
         "iso_boundary_BC": iso_eval.boundary_BC,

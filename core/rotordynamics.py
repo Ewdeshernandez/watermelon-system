@@ -530,6 +530,40 @@ def _refine_critical_fine(raw, peak_rpm: float, fwhm: float, bin_rpm: float = 20
     return float(rs[k]), float(am[k]), float(n1), float(n2), float(f)
 
 
+def forward_1x_highspot(v_a: complex, v_b: complex, theta_a_deg: float,
+                        theta_b_deg: float, ccw: bool) -> Tuple[float, float]:
+    """Componente FORWARD del 1X de un par de sondas (no paralelas).
+
+    v_a, v_b: vectores 1X de cada sonda, A·e^{−iφ} (φ = fase de atraso).
+    theta_*: ángulo físico de cada sonda, HORARIO desde el tope (R = +, L = −).
+    ccw: giro de la máquina antihorario (visto desde el mismo extremo).
+
+    Marco físico complejo con ángulo β horario desde el tope. Desplazamiento
+    w(t) = F·e^{isωt} + B·e^{−isωt}, s = +1 si el giro es horario. La sonda lee la
+    proyección Re{w·e^{−iθ}}: s=+1 → V = F·e^{−iθ} + conj(B)·e^{iθ};
+    s=−1 → V = conj(F)·e^{iθ} + B·e^{−iθ}. Se resuelve el 2×2.
+
+    Devuelve (β del punto alto forward en grados horario desde el tope, |F| 0-pico).
+    Con órbita plana (anisotropía) cada sonda sola da un ángulo distinto; el forward
+    no depende de eso (es lo que gira con el rotor → desbalance)."""
+    ta, tb = np.radians(theta_a_deg), np.radians(theta_b_deg)
+    v = np.array([complex(v_a), complex(v_b)])
+    if not ccw:
+        M = np.array([[np.exp(-1j * ta), np.exp(1j * ta)], [np.exp(-1j * tb), np.exp(1j * tb)]])
+        F = np.linalg.solve(M, v)[0]
+    else:
+        M = np.array([[np.exp(1j * ta), np.exp(-1j * ta)], [np.exp(1j * tb), np.exp(-1j * tb)]])
+        F = np.conj(np.linalg.solve(M, v)[0])
+    return float(np.degrees(np.angle(F)) % 360.0), float(abs(F))
+
+
+def phase_in_probe_frame(beta_deg: float, theta_deg: float, ccw: bool) -> float:
+    """Ángulo físico β (horario desde el tope) → fase de atraso que vería una sonda
+    en θ: el atraso crece OPUESTO al giro (β = θ + d·φ, d = +1 si CCW)."""
+    d = 1.0 if ccw else -1.0
+    return float((d * (beta_deg - theta_deg)) % 360.0)
+
+
 # =============================================================
 # FACTOR Q (público, para casos donde se necesita aislado)
 # =============================================================
@@ -574,29 +608,22 @@ def compute_q_factor(
 # API 684 SEPARATION MARGIN
 # =============================================================
 
-def required_separation_margin_api684(q_factor: float) -> float:
+def required_separation_margin_api684(q_factor: float,
+                                     critical_below_operating: bool = True) -> float:
     """
-    Calcula el margen de separación mínimo requerido por API 684 Tutorial
-    on Rotor Dynamics, en función del factor de amplificación Q.
+    Margen de separación mínimo (SM, %) — criterio API 617 que adopta API 684:
 
-    Heurística práctica (consistente con API 684 §2.6.2):
+      AF < 2.5                       →  no se requiere margen (crítica amortiguada)
+      crítica BAJO la operación      →  SM = 17·(1 − 1/(AF − 1.5))
+      crítica SOBRE la operación     →  SM = 10 + 17·(1 − 1/(AF − 1.5))
 
-      Q < 2.5  →  margen no requerido (rotor altamente amortiguado)
-      Q ≥ 8    →  margen 26%
-      en medio →  interpolación lineal entre (2.5, 15%) y (8, 26%)
-
-    Args:
-        q_factor: factor de amplificación Q.
-
-    Returns:
-        Margen mínimo recomendado en porcentaje.
+    Antes era una interpolación heurística (AF 2.5→15 %, AF ≥ 8→26 %) que
+    exigía de más a las críticas bajo operación (AF 13: 26 % vs 15.5 %).
     """
     if not np.isfinite(q_factor) or q_factor < 2.5:
         return 0.0
-    if q_factor >= 8.0:
-        return 26.0
-    # Interpolación lineal entre Q=2.5→15% y Q=8→26%
-    return 15.0 + (q_factor - 2.5) * (26.0 - 15.0) / (8.0 - 2.5)
+    base = 17.0 * (1.0 - 1.0 / (q_factor - 1.5))
+    return float(base if critical_below_operating else 10.0 + base)
 
 
 def evaluate_api684_margin(
@@ -631,7 +658,8 @@ def evaluate_api684_margin(
         )
 
     actual = abs(operating_rpm - critical_rpm) / operating_rpm * 100.0
-    required = required_separation_margin_api684(q_factor)
+    required = required_separation_margin_api684(
+        q_factor, critical_below_operating=critical_rpm < operating_rpm)
 
     if not np.isfinite(q_factor):
         zone: Literal["SAFE", "MARGINAL", "DANGER"] = "MARGINAL"
