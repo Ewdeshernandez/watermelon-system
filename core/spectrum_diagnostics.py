@@ -711,12 +711,47 @@ def classify_steady_subsync(
     sig = a >= rel_threshold * max(x1_ref, 1e-9)
     if floor is not None and len(floor) == a.size:     # y por encima del piso de ruido
         sig &= a >= min_snr * np.maximum(np.asarray(floor, float), 1e-12)
+    snr_ok = (a >= min_snr * np.maximum(np.asarray(floor, float), 1e-12)
+              if floor is not None and len(floor) == a.size else np.ones(a.size, bool))
+    u = f" {unit}" if unit else ""
+    r_op = float(np.median(rpm))
+    crit = float(first_critical_rpm) if first_critical_rpm else 0.0
+    x1m = float(np.mean(a1))
+    # Cola de la corrida: whirl que DERIVA a velocidad constante hasta engancharse en la
+    # 1ª natural y crecer = whip en desarrollo (curso p.351–362). El promedio del estable
+    # lo diluye (RK-SIGA-01 10 000 rpm: 2911 → 1874 cpm, 0.35 → 2.1 mil en 6 s).
+    nt = max(5, int(round(0.15 * f.size)))
+    tail_sig = sig[-nt:]
+    if crit > 0 and r_op >= 1.8 * crit and tail_sig.mean() >= 0.6:
+        ft = f[-nt:][tail_sig]
+        ft_med = float(np.median(ft))
+        t_q1, t_q3 = np.percentile(ft, [25, 75])
+        locked = (t_q3 - t_q1) / max(ft_med, 1e-9) <= 0.05
+        early = f[: max(3, f.size // 5)][snr_ok[: max(3, f.size // 5)]]
+        f_first = float(np.median(early)) if early.size else ft_med
+        drifted = abs(f_first - ft_med) / max(ft_med, 1e-9) >= 0.10
+        if locked and drifted and 0.6 <= ft_med / crit <= 1.15:
+            ta = float(np.mean(a[-nt:][tail_sig]))
+            a_early = a[: max(3, f.size // 5)]
+            grow = ta / max(float(np.mean(a_early)), 1e-9)
+            narr = (f"A velocidad constante la subsíncrona derivó de ≈{f_first:.0f} a {ft_med:.0f} cpm "
+                    f"({f_first / r_op:.2f}X → {ft_med / r_op:.2f}X) hasta engancharse en la 1ª crítica "
+                    f"({crit:.0f} rpm, {ft_med / crit:.2f}×); al final llega a {ta:.2f}{u} "
+                    f"({ta / max(x1_ref, 1e-9) * 100:.0f} % del 1X)"
+                    + (f", {grow:.1f}× lo que tenía al inicio" if grow >= 1.5 else "")
+                    + f". Velocidad {r_op / crit:.1f}× la crítica: transición whirl → whip "
+                    "(curso p.351–362). Si sigue creciendo, bajar velocidad."
+                    + f" 1X promedio {x1m:.2f}{u}; confirmar en Cascada y órbita sin filtro.")
+            return {"classification": "WHIP", "status": "WHIP",
+                    "headline": f"Whip en desarrollo: enganchado en ≈{ft_med:.0f} cpm ({ft_med / r_op:.2f}X)",
+                    "narrative": narr, "sub_cpm": ft_med, "ratio": ft_med / r_op,
+                    "share": float(sig.mean()), "period_s": 0.0, "intermittent": False,
+                    "fixed": False, "developing": True, "drift_from_cpm": f_first}
     share = float(sig.mean())
     if share < min_share:
         return none
     fs_ = f[sig]
     f_med = float(np.median(fs_))
-    r_op = float(np.median(rpm))
     ratio = f_med / r_op if r_op > 0 else 0.0
     q1, q3 = np.percentile(fs_, [25, 75])
     fixed = (q3 - q1) / max(f_med, 1e-9) <= 0.15
@@ -729,14 +764,11 @@ def classify_steady_subsync(
     intermittent = share < 0.70
     amax = float(a[sig].max()); amin = float(a.min())
     pct = float(a[sig].max() / max(x1_ref, 1e-9) * 100.0)
-    x1m = float(np.mean(a1))
     f_lo, f_hi = float(fs_.min()), float(fs_.max())
     kind = "intermitente" if intermittent else "persistente"
-    u = f" {unit}" if unit else ""
     burst = f", a ráfagas cada ~{period:.1f} s" if intermittent and period > 0 else ""
     base = (f"Subsíncrona {'fija ' if fixed else ''}entre {f_lo:.0f} y {f_hi:.0f} cpm{burst}, "
             f"de {amin:.2f} a {amax:.2f}{u} (hasta ~{pct:.0f} % del 1X). ")
-    crit = float(first_critical_rpm) if first_critical_rpm else 0.0
     if crit > 0 and fixed and 0.6 <= f_med / crit <= 1.15 and r_op >= 1.8 * crit:
         cls, status = "WHIP", "WHIP"
         head = f"Whip {kind} en ≈{f_med:.0f} cpm ({ratio:.2f}X)"
@@ -756,4 +788,4 @@ def classify_steady_subsync(
     narr += f" 1X promedio {x1m:.2f}{u}; confirmar en Cascada y órbita sin filtro."
     return {"classification": cls, "status": status, "headline": head, "narrative": narr,
             "sub_cpm": f_med, "ratio": ratio, "share": share, "period_s": period,
-            "intermittent": intermittent, "fixed": bool(fixed)}
+            "intermittent": intermittent, "fixed": bool(fixed), "developing": False}
