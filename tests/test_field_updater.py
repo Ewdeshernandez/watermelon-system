@@ -19,3 +19,18 @@ def test_update_check_uses_small_tag_list(monkeypatch):
     assert info["version"] == "0.11.26" and info["setup_url"] == "https://x/setup.exe"
     assert U.check_for_update("0.11.26") is None
     assert not any("per_page=100" in c for c in calls)
+
+
+def test_update_check_falls_back_when_api_rate_limited(monkeypatch):
+    """403 de la API (límite 60/h por IP) NO debe decir «al día»: usa el plan B sin API."""
+    import urllib.error
+
+    def fake(url, timeout, tries=2):
+        raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+    monkeypatch.setattr(U, "_get_json", fake)
+    monkeypatch.setattr(U, "_newest_field_release_noapi", lambda t: (200, {
+        "tag_name": "field-v0.11.39", "draft": False,
+        "assets": [{"name": "WatermelonRotordynamics-Setup.exe", "browser_download_url": "https://x/s.exe"}]}))
+    info = U.check_for_update("0.11.38")
+    assert info and info["version"] == "0.11.39" and info["setup_url"] == "https://x/s.exe"
+    assert U.diagnose("0.11.38")[0]["version"] == "0.11.39"

@@ -58,19 +58,70 @@ def _get_json(url: str, timeout: float, tries: int = 2):
     raise last  # type: ignore[misc]
 
 
+_SETUP_NAME = "WatermelonRotordynamics-Setup.exe"
+
+
+def _is_rate_limit(e: Exception) -> bool:
+    """403/429 de la API de GitHub = límite de 60 consultas/h por IP sin autenticar
+    (redes compartidas / Starlink CGNAT lo agotan). NO es «tag sin release» (404)."""
+    return getattr(e, "code", None) in (403, 429)
+
+
+def _newest_field_release_noapi(timeout: float):
+    """Plan B SIN la API (no cuenta para el límite por IP): lista de tags por el
+    protocolo git (info/refs) y verifica que el instalador exista en
+    releases/download/<tag>/ con un HEAD sin seguir la redirección."""
+    import urllib.error
+    url = f"https://github.com/{REPO}.git/info/refs?service=git-upload-pack"
+    req = urllib.request.Request(url, headers={"User-Agent": _UA["User-Agent"]})
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
+        raw = r.read()
+    tags = sorted(set(re.findall(r"refs/tags/(field-v[0-9.]+)(?!\^)", raw.decode("latin-1"))),
+                  key=_parse_ver, reverse=True)
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):  # noqa: D401
+            return None
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_ssl_context()))
+    for tag in tags[:3]:
+        dl = f"https://github.com/{REPO}/releases/download/{tag}/{_SETUP_NAME}"
+        try:
+            code = opener.open(urllib.request.Request(dl, method="HEAD", headers={
+                "User-Agent": _UA["User-Agent"]}), timeout=timeout).getcode()
+        except urllib.error.HTTPError as e:      # 302 llega como HTTPError sin redirección
+            code = e.code
+        except Exception:  # noqa: BLE001
+            continue
+        if code in (200, 301, 302, 303, 307, 308):
+            return 200, {"tag_name": tag, "draft": False,
+                         "assets": [{"name": _SETUP_NAME, "browser_download_url": dl}],
+                         "html_url": f"https://github.com/{REPO}/releases/tag/{tag}",
+                         "body": "", "published_at": "", "_via": "git"}
+    return 200, None
+
+
 def _newest_field_release(timeout: float):
     """(código HTTP, release) del field-v* más nuevo. Liviano para redes de campo
     lentas (Starlink, 4G): primero SOLO los nombres de los tags field-v* (pocos KB)
     y después ese único release. Antes se bajaba la lista de 100 releases de todas
-    las apps (~860 KB) con 6 s de espera → 'The read operation timed out'."""
-    code, refs = _get_json(f"https://api.github.com/repos/{REPO}/git/matching-refs/tags/field-v",
-                           timeout)
+    las apps (~860 KB) con 6 s de espera → 'The read operation timed out'.
+    Si la API responde «límite excedido» (403/429) se usa el plan B sin API: antes
+    el error se tragaba y el campo decía «al día» aunque hubiera versión nueva."""
+    try:
+        code, refs = _get_json(f"https://api.github.com/repos/{REPO}/git/matching-refs/tags/field-v",
+                               timeout)
+    except Exception as e:  # noqa: BLE001
+        if _is_rate_limit(e):
+            return _newest_field_release_noapi(timeout)
+        raise
     tags = [str(r.get("ref", "")).rsplit("/", 1)[-1] for r in (refs or [])]
     tags = [t for t in tags if t.startswith("field-v")]
     for tag in sorted(tags, key=_parse_ver, reverse=True)[:3]:
         try:
             code, rel = _get_json(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", timeout)
-        except Exception:  # noqa: BLE001  (tag sin release publicado todavía)
+        except Exception as e:  # noqa: BLE001  (tag sin release publicado todavía)
+            if _is_rate_limit(e):
+                return _newest_field_release_noapi(timeout)
             continue
         if not rel.get("draft") and any(str(a.get("name", "")).lower().endswith("setup.exe")
                                         for a in rel.get("assets") or []):
@@ -78,13 +129,7 @@ def _newest_field_release(timeout: float):
     return code, None
 
 
-def check_for_update(current_version: str, timeout: float = 20.0) -> Optional[Dict[str, Any]]:
-    """Devuelve info del release más nuevo (`field-v*`) si supera a current_version,
-    o None (sin red / sin actualización / error). No lanza excepciones."""
-    try:
-        _code, rel = _newest_field_release(timeout)
-    except Exception:  # noqa: BLE001
-        return None
+def _info_from_rel(rel, current_version: str) -> Optional[Dict[str, Any]]:
     if not rel:
         return None
     v = _parse_ver(rel.get("tag_name", ""))
@@ -103,6 +148,16 @@ def check_for_update(current_version: str, timeout: float = 20.0) -> Optional[Di
             "setup_url": setup_url, "zip_url": zip_url, "html_url": rel.get("html_url", "")}
 
 
+def check_for_update(current_version: str, timeout: float = 20.0) -> Optional[Dict[str, Any]]:
+    """Devuelve info del release más nuevo (`field-v*`) si supera a current_version,
+    o None (sin red / sin actualización / error). No lanza excepciones."""
+    try:
+        _code, rel = _newest_field_release(timeout)
+    except Exception:  # noqa: BLE001
+        return None
+    return _info_from_rel(rel, current_version)
+
+
 def diagnose(current_version: str, timeout: float = 20.0):
     """Chequeo MANUAL con diagnóstico legible (para el botón del campo). Devuelve
     (info_or_None, mensaje). Sirve para ver por qué no aparece la actualización
@@ -114,7 +169,7 @@ def diagnose(current_version: str, timeout: float = 20.0):
                       f"Server: api.github.com ({REPO})\n"
                       f"Check the internet connection and try again (Help → Check for updates). "
                       f"Manual install: https://github.com/{REPO}/releases")
-    info = check_for_update(current_version, timeout)
+    info = _info_from_rel(rel, current_version)     # sin 2ª consulta (cuida el límite)
     if info:
         return info, (f"A newer version is available: v{info['version']} (you have v{current_version}).\n"
                       f"HTTP {code}.")
