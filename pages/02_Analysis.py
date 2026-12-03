@@ -509,14 +509,25 @@ def _status_vs_setpoint(amp, sp):
     return (f"OK (<{al:g})", "#1f9d55")
 
 
-# Keyphasor por tren: turbina (coj 1,2 + gbx) ~14000 · generador (coj 5,6) ~1800.
+# Keyphasor por sección del tren (nombres desde Machines; SGT-300: turbina coj 1-2 ·
+# generador coj 5-6, cada uno con su keyphasor). Sin datos de Machines → sin nombre.
+def _sec_name(bid, fallback=""):
+    try:
+        from core.rd_figures import bearing_info as _bi
+        _b = _bi(bid, cur_iid) if cur_iid else None
+        return (getattr(_b, "equipment", "") or "").split("·")[0].strip() or fallback
+    except Exception:  # noqa: BLE001
+        return fallback
+_is_sgt_rec = "sgt300" in re.sub(r"[^a-z0-9]", "", str(cur_iid or cur_asset or "").lower())
 _rpm_turb = next((c.rpm for c in rec.channels if c.bearing in ("1", "2") and c.rpm), None)
 _rpm_gen = next((c.rpm for c in rec.channels if c.bearing in ("5", "6") and c.rpm), None)
 _kph = []
 if _rpm_turb:
-    _kph.append(f"Keyphasor 1 (turbina) {_rpm_turb:,.0f} rpm")
+    _n1 = _sec_name("1", "turbina" if _is_sgt_rec else "")
+    _kph.append(f"Keyphasor 1{f' ({_n1})' if _n1 else ''} {_rpm_turb:,.0f} rpm")
 if _rpm_gen and (not _rpm_turb or abs(_rpm_gen - _rpm_turb) > 50):
-    _kph.append(f"Keyphasor 2 (generador) {_rpm_gen:,.0f} rpm")
+    _n2 = _sec_name("5", "generador" if _is_sgt_rec else "")
+    _kph.append(f"Keyphasor 2{f' ({_n2})' if _n2 else ''} {_rpm_gen:,.0f} rpm")
 st.caption(f"Registro · {rec.name}  ·  {len(rec.channels)} canal(es)  ·  "
            f"{len(rec.bearings)} cojinete(s) con par X/Y"
            + ("  ·  " + " · ".join(_kph) if _kph
@@ -1769,7 +1780,7 @@ def _orbit_data(b, fmode, ang_x, ang_y):
     """Órbita de un cojinete. FUENTE ÚNICA: core.rd_figures (→ core.orbit_render),
     la misma que usa el espejo de Live Monitoring y los reportes."""
     from core.rd_figures import orbit_data
-    return orbit_data(b, fmode, ang_x, ang_y)
+    return orbit_data(b, fmode, ang_x, ang_y, iid=cur_iid)      # giro desde Machines
 
 
 def _orbit_fig(b, d, R, ang_x, ang_y, fmode, h=560, compact=False):
@@ -2712,7 +2723,12 @@ elif view == "Full Spectrum":
                 if not fs:
                     continue
                 win = np.hanning(n)
-                z = (xv * win) + 1j * (yv * win)
+                # Bently: de X a Y = CCW, de Y a X = CW (curso p.30, 63, 77). x + j·y gira +f
+                # de X a Y; si la máquina gira CW se conjuga para que «adelante» (+f) sea
+                # SIEMPRE el sentido del giro (antes CCW fijo → CW salía invertido).
+                from core.rd_figures import section_rotation as _srot, bearing_id as _bidf
+                _frot = _srot(_bidf(getattr(b.x, "bearing", ""), b.x.label, b.y.label, b.name), cur_iid)
+                z = (xv * win) + (-1j if _frot == "CW" else 1j) * (yv * win)
                 sp = np.fft.fftshift(np.fft.fft(z)) * (2.0 / np.sum(win))
                 fr = np.fft.fftshift(np.fft.fftfreq(n, d=1.0 / fs))
                 cpm = fr * 60.0
@@ -2870,9 +2886,8 @@ elif view == "Órbita":
             st.plotly_chart(fig, use_container_width=True, config=_NOBAR)
             _u = bb.x.unit or "µm"
             st.caption(
-                f"Giro del eje por **API 670** (visto desde el cojinete #1, conductor→conducido): "
-                f"**{d['maq']} = {d['rot_api']}** (turbina CW; tras el gearbox el generador "
-                f"invierte a CCW). Punto verde = keyphasor (disparo, muestra 0)"
+                f"Giro del eje (Machines · visto desde el conductor): **{d['rot_api']}**. "
+                f"Punto verde = keyphasor (disparo, muestra 0)"
                 + (f", en **{d['kpos']}**" if d["kpos"] else "") +
                 f". Diagnóstico = **precesión {d['prec']}**: forward = eje y órbita giran igual "
                 f"(desbalance); reverse = opuesto (roce/inestabilidad).")

@@ -154,7 +154,7 @@ def _view_orbit(rec, k, iid=None):
         ax, ay, _z = bearing_angles(bb, iid=iid)            # ubicación de sondas desde Machines
         return ax, ay
 
-    datas = [(bb, orbit_data(bb, fmode, *_ang(bb))) for bb in brgs]
+    datas = [(bb, orbit_data(bb, fmode, *_ang(bb), iid=iid)) for bb in brgs]
     R = max((d["Rp"] for _, d in datas), default=1.0) or 1.0
     if len(datas) == 1:
         bb, d = datas[0]

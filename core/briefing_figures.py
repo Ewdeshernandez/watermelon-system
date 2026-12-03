@@ -808,7 +808,10 @@ def orbit_bundle(instance_id: str) -> Dict[str, Any]:
             lbl = b.get("bearing_label", "")
             _ax, _ay, _o = _pa(_bid(lbl, b.get("x_sensor_label"), b.get("y_sensor_label")),
                                iid=instance_id)              # ubicación de sondas: Machines
+            from core.rd_figures import section_rotation as _srot
             bnorm.append(dict(ang_x=_ax, ang_y=_ay,
+                              rotation=_srot(_bid(lbl, b.get("x_sensor_label"), b.get("y_sensor_label")),
+                                             instance_id),
                 label=lbl, x=b.get("x_values"), y=b.get("y_values"),
                 x_label=(b.get("x_sensor_label") or f"{lbl} X"),
                 y_label=(b.get("y_sensor_label") or f"{lbl} Y"),

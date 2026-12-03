@@ -120,7 +120,8 @@ def compute_orbit(x, y, *, fs_hz: float = 0.0, spr: int = 0, rpm: float = 0.0,
                   bearing_label: str = "", x_label: str = "X", y_label: str = "Y",
                   unit: str = "µm", machine: str = "", stamp: str = "",
                   fmode: str = "Direct", ang_x: Optional[float] = None,
-                  ang_y: Optional[float] = None) -> Dict[str, Any]:
+                  ang_y: Optional[float] = None, rotation: Optional[str] = None,
+                  equipment: str = "") -> Dict[str, Any]:
     """Órbita de un cojinete en el marco físico (método System1): rota a coords
     de máquina, (opcional) filtra por orden, keyphasor, precesión, forma."""
     px, py = np.asarray(x, float), np.asarray(y, float)
@@ -171,6 +172,9 @@ def compute_orbit(x, y, *, fs_hz: float = 0.0, spr: int = 0, rpm: float = 0.0,
         sp = (float(Hf[0]), float(Vf[0])) if Hf.size else None
         _kmarks = [sp] if sp else []
 
+    _rot = (rotation or "").upper()
+    if _rot not in ("CW", "CCW"):
+        _rot = "CCW" if bnum >= 5 else "CW"        # respaldo SGT-300 (sin dato de Machines)
     _area = float(np.sum(xv[:-1] * yv[1:] - xv[1:] * yv[:-1])) if xv.size > 2 else 0.0
     prec = "CCW" if _area > 0 else "CW"
     if fs_hz and rpm and H.size >= 8:
@@ -178,12 +182,18 @@ def compute_orbit(x, y, *, fs_hz: float = 0.0, spr: int = 0, rpm: float = 0.0,
         _Z = np.fft.fftshift(np.fft.fft(_z))
         _frz = np.fft.fftshift(np.fft.fftfreq(_z.size, 1.0 / fs_hz)); _f1 = rpm / 60.0
         _kf = int(np.argmin(np.abs(_frz - _f1))); _kr = int(np.argmin(np.abs(_frz + _f1)))
-        prec = "Forward" if abs(_Z[_kf]) >= abs(_Z[_kr]) else "Reverse"
+        # z = H + jV gira +f en sentido ANTIHORARIO (marco H der., V arriba). «Adelante»
+        # = sentido del giro de la máquina: CCW → +f, CW → −f (antes CCW fijo: una
+        # máquina CW salía con la precesión invertida).
+        _fw, _rv = (_kr, _kf) if _rot == "CW" else (_kf, _kr)
+        prec = "Forward" if abs(_Z[_fw]) >= abs(_Z[_rv]) else "Reverse"
     _precd = ("Hacia adelante (forward)" if prec == "Forward"
               else "Inversa (reverse)" if prec == "Reverse" else prec)
 
-    rot_api = "CCW" if bnum >= 5 else "CW"
-    _maq = "generador" if bnum >= 5 else ("gearbox" if bnum in (3, 4) else "turbina")
+    rot_api = _rot                                   # giro de Machines (no por nº de cojinete)
+    # nombre de la sección: el del equipo (Machines) si se pasa; si no, el de siempre
+    # (lo usa el reporte PDF para agrupar las órbitas por máquina).
+    _maq = equipment or ("generador" if bnum >= 5 else ("gearbox" if bnum in (3, 4) else "turbina"))
     cx, cy = (float(np.nanmean(xv)), float(np.nanmean(yv))) if xv.size else (0.0, 0.0)
     _pc = np.column_stack([xv - cx, yv - cy]) if xv.size else np.empty((0, 2))
     major = minor = ellip = smax = 0.0
@@ -273,7 +283,8 @@ def build_orbit_grids(bearings_norm: List[Dict[str, Any]], *,
             bearing_label=lbl, x_label=b.get("x_label", "X") or "X",
             y_label=b.get("y_label", "Y") or "Y", unit=b.get("unit", "µm") or "µm",
             machine=b.get("machine", ""), stamp=b.get("stamp", ""), fmode=fmode,
-            ang_x=b.get("ang_x"), ang_y=b.get("ang_y"))        # sondas desde Machines
+            ang_x=b.get("ang_x"), ang_y=b.get("ang_y"),         # sondas desde Machines
+            rotation=b.get("rotation"))                          # giro desde Machines
         if not len(d["xv"]):
             continue
         groups.setdefault(machine_of(bearing_number(lbl)), []).append(d)

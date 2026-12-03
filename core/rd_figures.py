@@ -121,6 +121,21 @@ def bearing_rotation(bid, iid=None, inherit: bool = False) -> Optional[str]:
     return r if r in ("CW", "CCW") else None
 
 
+def section_rotation(bid, iid=None) -> str:
+    """Giro (CW/CCW) con el que se lee la precesión y se rotula la órbita. Orden:
+    cojinete en Machines → máquina en Machines → tabla SGT-300 (solo SGT-300) →
+    CCW. Convención Bently: de X a Y = CCW, de Y a X = CW (curso p.30, 63)."""
+    r = bearing_rotation(bid, iid, inherit=True) if iid else None
+    if r in ("CW", "CCW"):
+        return r
+    if iid and "sgt300" in re.sub(r"[^a-z0-9]", "", str(iid).lower()):
+        try:
+            return "CCW" if int(bid) >= 4 else "CW"      # SGT-300: el gearbox invierte el giro
+        except (TypeError, ValueError):
+            pass
+    return "CCW"
+
+
 def bearing_slow_roll(bid, iid=None) -> float:
     b = bearing_info(bid, iid)
     return float(getattr(b, "slow_roll_rpm", 0) or 0) if b is not None else 0.0
@@ -337,9 +352,10 @@ def spectrum_figure(channels: Sequence, xmax: Optional[float] = -1, title: str =
 
 
 # ---------------------------------------------------------------- órbita
-def orbit_data(b, fmode: str, ang_x: float, ang_y: float) -> dict:
+def orbit_data(b, fmode: str, ang_x: float, ang_y: float, iid=None,
+               rotation: Optional[str] = None) -> dict:
     """Órbita de un cojinete. Cálculo = core.orbit_render.compute_orbit (el mismo
-    de los reportes)."""
+    de los reportes). El giro (precesión adelante/atrás y rótulo) sale de Machines."""
     from core.orbit_render import compute_orbit
     _time = getattr(b.x, "cap_time", "") or getattr(b.y, "cap_time", "")
     _mach = getattr(b.x, "machine", "") or getattr(b.y, "machine", "")
@@ -352,7 +368,12 @@ def orbit_data(b, fmode: str, ang_x: float, ang_y: float) -> dict:
         bearing_label=(b.x.label or b.name or ""),
         x_label=(b.x.label or "X"), y_label=(b.y.label or "Y"),
         unit=(b.x.unit or "µm"), machine=_mach, stamp=_stamp,
-        fmode=fmode, ang_x=ang_x, ang_y=ang_y)
+        fmode=fmode, ang_x=ang_x, ang_y=ang_y,
+        rotation=(rotation or section_rotation(
+            bearing_id(getattr(b.x, "bearing", ""), b.x.label, b.y.label, b.name), iid)),
+        equipment=(getattr(bearing_info(bearing_id(getattr(b.x, "bearing", ""), b.x.label,
+                                                   b.y.label, b.name), iid), "equipment", "")
+                   if iid else ""))
     d["time"] = _time
     return d
 
