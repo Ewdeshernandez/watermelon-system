@@ -189,7 +189,8 @@ def _first_critical(sweeps) -> float:
             thr = float(r.min() + 0.05 * (r.max() - r.min()))
             ac, pc, *_ = _runout_comp(r, w.amp, w.phase, thr)
             rb, ab, pb = _bin_sweep(r, ac, pc)
-            cs = [c for c in _dcs1(rpm=rb, amp=ab, phase=pb, measure_raw=rb.size < r.size)
+            cs = [c for c in _dcs1(rpm=rb, amp=ab, phase=pb, measure_raw=rb.size < r.size,
+                                   raw=(r, ac, pc) if rb.size < r.size else None)
                   if np.isfinite(c.q_factor) and 0 < c.q_factor <= 25]
             if cs:
                 best.append(float(max(cs, key=lambda c: c.amp_peak).rpm))
@@ -208,7 +209,8 @@ def _sweep_diag(rpm_t, amp_t, phase_t, op_rpm, group, mtype, unit, label):
         machine_group=group, amp_unit=unit, measurement_type=mtype,
         analysis_label=label,
         # barrido por vuelta ya promediado en bandas → pico y Q sobre la curva real
-        critical_measure_raw=len(_rb) < len(rpm_t))
+        critical_measure_raw=len(_rb) < len(rpm_t),
+        critical_raw=(rpm_t, amp_t, phase_t) if len(_rb) < len(rpm_t) else None)
     # Los límites ISO del diagnóstico vienen en µm pp; Bode/Polar los DIBUJAN sobre
     # la data en su unidad medida → en mil pp quedaban 25.4× fuera de escala.
     if "mil" in str(unit).lower():
@@ -3341,7 +3343,14 @@ elif view == "Shaft Centerline":
             # --- orientación física: sondas por cojinete → marco máquina (H der+, V arriba+) ---
             _H0, _V0 = _gap_to_vh(_dgx, _dgy, _angx_sc, _angy_sc)
             # signo global: a velocidad el muñón SUBE (Bently 12-10) → V_operación > 0
-            _iop = int(np.nanargmax(_sp)) if _sp.size else (_H0.size - 1)
+            # punto de operación = ÚLTIMA muestra del tramo a velocidad máxima (≥98 %),
+            # no la de rpm máximo: el rpm por vuelta está cuantizado (9901/10000/10101)
+            # y el máximo puede caer en un transitorio al llegar a velocidad.
+            if _sp.size and np.isfinite(_sp).any():
+                _hi_sp = np.flatnonzero(_sp >= 0.98 * float(np.nanmax(_sp)))
+                _iop = int(_hi_sp[-1]) if _hi_sp.size else int(np.nanargmax(_sp))
+            else:
+                _iop = _H0.size - 1
             _sgn = -1.0 if _V0[_iop] < 0 else 1.0
             _H, _V = _sgn * _H0, _sgn * _V0
             # posición del muñón EN EL COJINETE: reposo en el fondo (0,−rad)
@@ -3765,7 +3774,8 @@ elif view == "Bode":
                     # vuelta → el detector veía ruido como críticas).
                     _rb3, _ab3, _pb3 = _bin_sweep(_sr3, _ac3, _pc3)
                     _sc = _dcs(rpm=_rb3, amp=_ab3, phase=_pb3,
-                               measure_raw=_rb3.size < _sr3.size)
+                               measure_raw=_rb3.size < _sr3.size,
+                               raw=(_sr3, _ac3, _pc3) if _rb3.size < _sr3.size else None)
                     # la crítica más PROMINENTE (mayor amplitud), no la más baja
                     # (que suele ser un pico espurio de ruido).
                     _sc = [c for c in _sc if np.isfinite(getattr(c, "q_factor", np.nan))
@@ -4141,8 +4151,32 @@ elif view == "Cascada" and _DATA_SRC == _SRC_WM and locals().get("_fdir"):
         if _hi.any() and _r.size:
             _Aop = _A[_hi].mean(0); _f1 = float(np.mean(_r[_hi]))
             _sb = (_cpm > 0.1 * _f1) & (_cpm < 0.9 * _f1)
-            if _sb.any():
+            # Mismo motor que Espectro (por bloques de 64 vueltas): el promedio de
+            # espectros emborrona una subsíncrona que DERIVA y deja ganar la banda
+            # espejo 1X−f (p.ej. 0.70X cuando el whip real está en 0.19X).
+            _cdx = None
+            try:
+                _cs = _field_subsync(_fdir, _csel)
+                if _cs and len(_cs.get("t", [])) >= 3:
+                    from core.spectrum_diagnostics import classify_steady_subsync
+                    _cdx = classify_steady_subsync(
+                        _cs["t"], _cs["rpm"], _cs["sub_cpm"], _cs["sub_amp"], _cs["x1_amp"],
+                        first_critical_rpm=_first_critical(getattr(rec, "sweeps", [])),
+                        unit=_cs.get("unit", ""), floor=_cs.get("floor"))
+            except Exception:  # noqa: BLE001
+                _cdx = None
+            if _cdx and _cdx.get("classification", "NONE") != "NONE":
+                st.caption(f"En operación ({_f1:,.0f} rpm): **{_cdx['headline']}**. "
+                           "Detalle por bloques de 64 vueltas en la vista Espectro "
+                           "(curso p.351–362). Confírmalo con la órbita sin filtro.")
+            elif _sb.any():
                 _ks = int(np.argmax(_Aop[_sb])); _fs_ = float(_cpm[_sb][_ks]); _as_ = float(_Aop[_sb][_ks])
+                # banda espejo: si el pico está sobre 0.5X y hay componente en 1X−f, esa es la fundamental
+                _fm = _f1 - _fs_
+                if _fs_ > 0.5 * _f1 and _fm >= 0.15 * _f1:
+                    _km = int(np.argmin(np.abs(_cpm - _fm)))
+                    if _Aop[_km] >= 0.3 * _as_:
+                        _fs_, _as_ = float(_cpm[_km]), float(_Aop[_km])
                 st.caption(f"En operación ({_f1:,.0f} rpm): componente subsíncrona dominante en "
                            f"**{_fs_:,.0f} cpm ({_fs_ / _f1:.2f}X) · {_as_:.2f} {_cd['unit']}**. "
                            "Si se queda vertical (frecuencia fija) mientras la velocidad sube, es una "
