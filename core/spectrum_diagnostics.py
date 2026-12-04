@@ -755,6 +755,20 @@ def classify_steady_subsync(
     ratio = f_med / r_op if r_op > 0 else 0.0
     q1, q3 = np.percentile(fs_, [25, 75])
     fixed = (q3 - q1) / max(f_med, 1e-9) <= 0.15
+    # ¿Fija o deriva? Los bloques «significativos» (≥ 20 % del 1X) pueden ser solo las
+    # ráfagas del final, todas en la misma frecuencia → parecía «fija». Se sigue la
+    # MISMA línea (±10 % de f_med) en todos los bloques sobre el piso de ruido: si sube
+    # o baja ≥ 2 % de la velocidad con la máquina a velocidad constante, no es una
+    # frecuencia natural (RK-SIGA-01 13:06: 8 460 → 8 900 cpm; antes salía «fija»).
+    drift_ab = None
+    trk = snr_ok & (np.abs(f - f_med) <= 0.10 * max(f_med, 1e-9))
+    ft = f[trk]
+    if ft.size >= 6 and r_op > 0:
+        n3 = max(2, ft.size // 3)
+        fa, fb = float(np.median(ft[:n3])), float(np.median(ft[-n3:]))
+        if abs(fb - fa) >= 0.02 * r_op:
+            drift_ab = (fa, fb)
+            fixed = False
     # ráfagas: inicios de tramos significativos consecutivos
     # cierre de 1 bloque: un bloque flojo entre dos fuertes es la MISMA ráfaga
     sc = sig.copy()
@@ -767,8 +781,14 @@ def classify_steady_subsync(
     f_lo, f_hi = float(fs_.min()), float(fs_.max())
     kind = "intermitente" if intermittent else "persistente"
     burst = f", a ráfagas cada ~{period:.1f} s" if intermittent and period > 0 else ""
-    base = (f"Subsíncrona {'fija ' if fixed else ''}entre {f_lo:.0f} y {f_hi:.0f} cpm{burst}, "
-            f"de {amin:.2f} a {amax:.2f}{u} (hasta ~{pct:.0f} % del 1X). ")
+    if drift_ab:
+        fa, fb = drift_ab
+        base = (f"Subsíncrona que {'sube' if fb > fa else 'baja'} de {fa:.0f} a {fb:.0f} cpm "
+                f"({fa / r_op:.2f}X → {fb / r_op:.2f}X) con la velocidad constante{burst}, "
+                f"de {amin:.2f} a {amax:.2f}{u} (hasta ~{pct:.0f} % del 1X). ")
+    else:
+        base = (f"Subsíncrona {'fija ' if fixed else ''}entre {f_lo:.0f} y {f_hi:.0f} cpm{burst}, "
+                f"de {amin:.2f} a {amax:.2f}{u} (hasta ~{pct:.0f} % del 1X). ")
     if crit > 0 and fixed and 0.6 <= f_med / crit <= 1.15 and r_op >= 1.8 * crit:
         cls, status = "WHIP", "WHIP"
         head = f"Whip {kind} en ≈{f_med:.0f} cpm ({ratio:.2f}X)"
@@ -780,6 +800,13 @@ def classify_steady_subsync(
         head = f"Whirl {kind} en ≈{f_med:.0f} cpm ({ratio:.2f}X)"
         narr = (base + "La frecuencia sigue ~0.40–0.50X: whirl de película de fluido "
                 "(curso p.351–362). Si al subir la velocidad se queda fija en la 1ª crítica, pasa a whip.")
+    elif drift_ab:
+        cls, status = "SUBSYNC", "SUBSÍNCRONA"
+        head = (f"Subsíncrona que deriva {drift_ab[0]:.0f} → {drift_ab[1]:.0f} cpm "
+                f"({drift_ab[0] / r_op:.2f}X → {drift_ab[1] / r_op:.2f}X)")
+        narr = (base + "Una frecuencia natural queda fija y un whirl sigue ~0.40–0.50X; esta se mueve "
+                "sola con la velocidad constante: algo que gira a su propia velocidad y se va "
+                "arrastrando (pieza que desliza: buje en su alojamiento, acople).")
     else:
         cls, status = "SUBSYNC", "SUBSÍNCRONA"
         head = f"Subsíncrona {kind} en ≈{f_med:.0f} cpm ({ratio:.2f}X)"
@@ -788,7 +815,26 @@ def classify_steady_subsync(
     narr += f" 1X promedio {x1m:.2f}{u}; confirmar en Cascada y órbita sin filtro."
     return {"classification": cls, "status": status, "headline": head, "narrative": narr,
             "sub_cpm": f_med, "ratio": ratio, "share": share, "period_s": period,
-            "intermittent": intermittent, "fixed": bool(fixed), "developing": False}
+            "intermittent": intermittent, "fixed": bool(fixed), "developing": False,
+            "drift_from_cpm": drift_ab[0] if drift_ab else None,
+            "drift_to_cpm": drift_ab[1] if drift_ab else None}
+
+
+def same_as_near_sync(subd: Optional[Dict[str, Any]], near: Optional[Dict[str, Any]],
+                      rpm_op: float) -> bool:
+    """La «subsíncrona» sobre 0.60X que cae en la misma línea que la componente casi
+    sincrónica es la MISMA cosa vista por dos detectores (bandas 0.15–0.90X y 0.60–1X):
+    se informa una sola vez, como casi sincrónica (RK-SIGA-01 13:06: 0.89X salía dos
+    veces, una como «subsíncrona fija»)."""
+    if not subd or not near or rpm_op <= 0:
+        return False
+    if subd.get("classification", "NONE") in ("NONE", "WHIP", "WHIRL"):
+        return False
+    if near.get("classification", "NONE") == "NONE":
+        return False
+    fs_, fn = float(subd.get("sub_cpm") or 0), float(near.get("near_cpm") or 0)
+    lo, hi = sorted([float(near.get("from_cpm") or fn), float(near.get("to_cpm") or fn)])
+    return fs_ >= 0.60 * rpm_op and (lo - 0.05 * rpm_op) <= fs_ <= (hi + 0.05 * rpm_op)
 
 
 def classify_near_sync(

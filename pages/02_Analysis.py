@@ -3060,6 +3060,9 @@ elif view == "Espectro":
                             unit=_subs.get("unit", ""))
                         if _near.get("classification", "NONE") == "NONE":
                             _near = None
+                    from core.spectrum_diagnostics import same_as_near_sync
+                    if same_as_near_sync(_subd, _near, float(np.median(_subs["rpm"]))):
+                        _subd = None                 # misma línea: se informa como casi sincrónica
             except Exception:  # noqa: BLE001
                 _subd, _near = None, None
         if fig is None:
@@ -3807,7 +3810,16 @@ elif view == "Shaft Centerline":
             _jo = int(np.nanargmax(np.hypot(_px, _py)))
             if float(_py[_jo]) < -0.7 * rad:
                 _scl_below = float(max(0.0, -rad - float(np.nanmin(_py))))
-        if _scl_out:
+        # Excursión CHICA bajo el fondo (≤ 10 % del radio) con la operación dentro del claro:
+        # el reposo no estaba exactamente en el fondo, pero ε a operación sigue sirviendo
+        # con esa incertidumbre (RK-SIGA-01 13:06: 0.9 mil bajo el fondo a ≈2 550 rpm, justo
+        # tras la crítica, radio 12 mil). Antes anulaba ε en toda la vista.
+        _scl_small = bool(_scl_out and _scl_below > 0 and (_ext - rad) <= 0.10 * rad
+                          and float(np.hypot(gx_op, gy_op)) <= rad)
+        _rpm_out = (float(_sp[_jo]) if (_scl_out and _sp.size == np.size(_px) and np.size(_px)) else float("nan"))
+        if _scl_small:
+            _axr = max(_axr, _ext * 1.12)
+        elif _scl_out:
             _axr = max(_axr, _ext * 1.12)
             # ε no es válido con un claro que no corresponde: no afirmar «contacto».
             if _scl_below > 0:
@@ -3832,7 +3844,12 @@ elif view == "Shaft Centerline":
                                       line=dict(color="#fff", width=1)),
                           hoverinfo="skip"))
         _figs = _layout(fig, f"Shaft Centerline · {b.name}", h=540)
-        if _scl_out and _scl_below > 0:
+        if _scl_small:
+            _ro_txt = f" cerca de {_rpm_out:,.0f} rpm" if np.isfinite(_rpm_out) else ""
+            st.caption(f"⬤ La trayectoria sale {_ext - rad:.{_dp + 1}f} {_gu} del claro{_ro_txt}, por debajo "
+                       f"del reposo: el eje en reposo no estaba exactamente en el fondo. ε a operación "
+                       f"válido con incertidumbre ±{(_ext - rad) / rad:.2f}.")
+        elif _scl_out and _scl_below > 0:
             st.info(f"Reposo no en el fondo: en saltos el eje baja hasta {_scl_below:.{_dp + 1}f} {_gu} "
                     f"por debajo de su posición de reposo y llega a {_ext:.{_dp + 1}f} {_gu} del centro "
                     f"(radio {rad:.{_dp + 1}f} {_gu}). El SCL asume que en reposo el eje está apoyado en "
@@ -4606,11 +4623,25 @@ elif view == "Cascada" and _DATA_SRC == _SRC_WM and locals().get("_fdir"):
             try:
                 _cs = _field_subsync(_fdir, _csel)
                 if _cs and len(_cs.get("t", [])) >= 3:
-                    from core.spectrum_diagnostics import classify_steady_subsync
+                    from core.spectrum_diagnostics import (classify_near_sync,
+                                                           classify_steady_subsync,
+                                                           same_as_near_sync)
                     _cdx = classify_steady_subsync(
                         _cs["t"], _cs["rpm"], _cs["sub_cpm"], _cs["sub_amp"], _cs["x1_amp"],
                         first_critical_rpm=_first_critical(getattr(rec, "sweeps", [])),
                         unit=_cs.get("unit", ""), floor=_cs.get("floor"))
+                    if _cs.get("near_cpm"):
+                        _cnr = classify_near_sync(
+                            _cs["t"], _cs["rpm"], _cs["near_cpm"], _cs["near_amp"], _cs["x1_amp"],
+                            _cs.get("near_floor"),
+                            sub_cpm=(_cdx.get("sub_cpm")
+                                     if _cdx.get("classification", "NONE") != "NONE" else None),
+                            unit=_cs.get("unit", ""))
+                        # la misma línea en 0.60–0.95X se informa como casi sincrónica
+                        if same_as_near_sync(_cdx, _cnr, float(np.median(_cs["rpm"]))) or (
+                                _cnr.get("classification", "NONE") != "NONE"
+                                and _cdx.get("classification", "NONE") == "NONE"):
+                            _cdx = _cnr
             except Exception:  # noqa: BLE001
                 _cdx = None
             if _cdx and _cdx.get("classification", "NONE") != "NONE":
