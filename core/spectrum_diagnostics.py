@@ -789,3 +789,126 @@ def classify_steady_subsync(
     return {"classification": cls, "status": status, "headline": head, "narrative": narr,
             "sub_cpm": f_med, "ratio": ratio, "share": share, "period_s": period,
             "intermittent": intermittent, "fixed": bool(fixed), "developing": False}
+
+
+def classify_near_sync(
+    t, rpm, near_cpm, near_amp, x1_amp, near_floor=None,
+    *,
+    sub_cpm: Optional[float] = None,
+    unit: str = "",
+    rel_threshold: float = 0.10,
+    min_snr: float = 5.0,
+    min_share: float = 0.15,
+) -> Dict[str, Any]:
+    """Componente NO sincrónica cercana al 1X (0.60X … ~0.95X) en el estado estable.
+
+    No es armónico ni whip/whirl (esos caen ≤0.5X o en la 1ª natural). Una línea que
+    acompaña a la velocidad pero no es orden entero = pieza que gira con el eje y
+    desliza (buje que gira en su alojamiento, acople, correa) u otra fuente rotativa
+    cercana. Su espejo aparece en 1X − f. Si la subsíncrona ya reportada (`sub_cpm`) es
+    justo ese espejo, la casi sincrónica es su imagen → no se repite (NONE).
+    Significativa: ≥ rel_threshold × 1X mediano y ≥ min_snr × piso, en ≥ min_share bloques."""
+    none = {"classification": "NONE", "status": "", "headline": "", "narrative": ""}
+    f = np.asarray(near_cpm, float); a = np.asarray(near_amp, float)
+    a1 = np.asarray(x1_amp, float); r = np.asarray(rpm, float)
+    if f.size < 3 or a.size != f.size or a1.size != f.size:
+        return none
+    x1_ref = float(np.median(a1)) if a1.size else 0.0
+    sig = np.isfinite(f) & (a >= rel_threshold * max(x1_ref, 1e-9))
+    if near_floor is not None and len(near_floor) == a.size:
+        sig &= a >= min_snr * np.maximum(np.asarray(near_floor, float), 1e-12)
+    share = float(sig.mean())
+    if share < min_share:
+        return none
+    r_op = float(np.median(r))
+    fs_ = f[sig]; f_med = float(np.median(fs_)); ratio = f_med / r_op if r_op > 0 else 0.0
+    if sub_cpm and r_op > 0 and abs(float(sub_cpm) - (r_op - f_med)) <= 0.05 * r_op:
+        return none
+    # P90, no máx.: el primer bloque al llegar a velocidad aún arrastra el transitorio.
+    amax = float(np.percentile(a[sig], 90)); pct = amax / max(x1_ref, 1e-9) * 100.0
+    n3 = max(1, fs_.size // 3)
+    f0, f1_ = float(np.median(fs_[:n3])), float(np.median(fs_[-n3:]))
+    drift = abs(f1_ - f0) / max(r_op, 1e-9) >= 0.02
+    u = f" {unit}" if unit else ""
+    mir = r_op - f_med
+    rng = (f"sube de {f0 / r_op:.2f}X a {f1_ / r_op:.2f}X ({f0:.0f} → {f1_:.0f} cpm) a velocidad constante"
+           if drift else f"queda en ≈{f_med:.0f} cpm")
+    narr = (f"Pico cerca del 1X que no es orden entero, ni armónico, ni whip (el whip cae en la 1ª "
+            f"natural, ≈0.2–0.5X): {rng}, hasta {amax:.2f}{u} ({pct:.0f} % del 1X), en "
+            f"{share * 100:.0f} % del estado estable. Su espejo en 1X − f (≈{mir:.0f} cpm) indica que se "
+            "mezcla con el 1X. Firma típica de una pieza que gira con el eje pero desliza: buje que "
+            "gira en su alojamiento, acople o correa. Revisa en Cascada si la línea se mueve con el "
+            "tiempo a velocidad constante.")
+    return {"classification": "NEAR_SYNC", "status": "NO SINCRÓNICA",
+            "headline": (f"Componente no sincrónica en ≈{ratio:.3f}X · {amax:.2f}{u} "
+                         f"({pct:.0f} % del 1X)"),
+            "narrative": narr, "near_cpm": f_med, "ratio": ratio, "share": share,
+            "amp_max": amax, "drift": bool(drift), "from_cpm": f0, "to_cpm": f1_}
+
+
+def detect_1x_beat(
+    t_s, amp, rpm,
+    *,
+    win_s: float = 12.0,
+    step_s: float = 3.0,
+    dt: float = 0.1,
+    min_depth: float = 0.15,
+    min_prom: float = 4.0,
+    min_windows: int = 5,
+    tol: float = 0.25,
+) -> Dict[str, Any]:
+    """Batido del 1X durante un cambio de velocidad (arranque/parada).
+
+    Si junto al 1X hay otra componente casi a la misma frecuencia (orden 1 ± Δ, una
+    pieza que gira con el eje y desliza), la amplitud 1X pulsa con f_batido = Δ·rpm/60:
+    el período se acorta al subir la velocidad pero Δ queda CONSTANTE. Un desbalance
+    da un 1X liso. Ventanas de `win_s` con velocidad cambiando: pico periódico (≥2 ciclos)
+    en la amplitud detrendida, profundidad ≥ min_depth del 1X medio y Δ consistente en
+    ≥ min_windows ventanas. RK-SIGA-01 07:54: Δ≈0.0023 (≈0.998X), 1↔4 mil cada 3–5 s."""
+    none: Dict[str, Any] = {"found": False}
+    t = np.asarray(t_s, float); a = np.asarray(amp, float); r = np.asarray(rpm, float)
+    ok = np.isfinite(t) & np.isfinite(a) & np.isfinite(r)
+    t, a, r = t[ok], a[ok], r[ok]
+    if t.size < 50 or t[-1] - t[0] < 2 * win_s:
+        return none
+    o = np.argsort(t); t, a, r = t[o], a[o], r[o]
+    tg = np.arange(t[0], t[-1], dt)
+    ag = np.interp(tg, t, a); rg = np.interp(tg, t, r)
+    n = int(round(win_s / dt)); stp = max(1, int(round(step_s / dt)))
+    hits = []
+    for i0 in range(0, tg.size - n, stp):
+        ss = slice(i0, i0 + n)
+        rw, aw, tw = rg[ss], ag[ss], tg[ss]
+        rm = float(np.mean(rw))
+        if rm < 300 or (rw.max() - rw.min()) < 0.02 * rm:      # solo velocidad cambiando
+            continue
+        am = float(np.mean(aw))
+        if am <= 0:
+            continue
+        res = aw - np.polyval(np.polyfit(tw - tw[0], aw, 2), tw - tw[0])
+        w = np.hanning(n)
+        X = np.abs(np.fft.rfft(res * w, 8 * n)) * 2.0 / w.sum()     # zero-pad: f fina
+        f = np.fft.rfftfreq(8 * n, dt)
+        band = (f >= 2.0 / win_s) & (f <= 2.0)
+        if not band.any():
+            continue
+        kb = int(np.argmax(np.where(band, X, 0.0)))
+        med = float(np.median(X[band])) or 1e-12
+        if X[kb] >= min_depth * am and X[kb] >= min_prom * med:
+            hits.append((float(tw[0]), float(tw[-1]), float(f[kb]), rm, float(f[kb] * 60.0 / rm)))
+    if len(hits) < min_windows:
+        return none
+    d = np.array([h[4] for h in hits])
+    dm = float(np.median(d))
+    keep = np.abs(d - dm) <= tol * dm
+    if keep.sum() < min_windows:
+        return none
+    hk = [h for h, k in zip(hits, keep) if k]
+    t0, t1 = min(h[0] for h in hk), max(h[1] for h in hk)
+    seg = (t >= t0) & (t <= t1)
+    lo, hi = (np.percentile(a[seg], [5, 95]) if seg.any() else (float(a.min()), float(a.max())))
+    per = float(np.median([1.0 / h[2] for h in hk]))
+    return {"found": True, "t0": t0, "t1": t1, "period_s": per, "delta": dm,
+            "order": 1.0 - dm, "amp_lo": float(lo), "amp_hi": float(hi),
+            "rpm_lo": float(min(h[3] for h in hk)), "rpm_hi": float(max(h[3] for h in hk)),
+            "windows": int(keep.sum())}
