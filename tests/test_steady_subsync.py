@@ -171,3 +171,31 @@ def test_direct_smoothing_uses_local_time_window():
     assert out[150] > 15.0
     flat = _smooth_local_time(np.ones(100), np.full(100, 10000.0), 0.5, 8)
     assert np.allclose(flat, 1.0)
+
+
+def test_near_sync_component_flagged_and_mirror_not_duplicated():
+    import numpy as np
+    from core.spectrum_diagnostics import classify_near_sync
+    n = 40
+    t = np.arange(n) * 1.2; rpm = np.full(n, 9990.0)
+    near = np.linspace(8160, 8740, n); amp = np.linspace(0.3, 0.53, n)
+    x1 = np.full(n, 3.1); fl = np.full(n, 0.03)
+    d = classify_near_sync(t, rpm, near, amp, x1, fl, unit="mil pp")
+    assert d["classification"] == "NEAR_SYNC" and 0.8 < d["ratio"] < 0.9 and d["drift"]
+    # si la subsíncrona reportada es su espejo (1X − f), no se repite
+    assert classify_near_sync(t, rpm, near, amp, x1, fl,
+                              sub_cpm=9990 - float(np.median(near)))["classification"] == "NONE"
+    # chica frente al 1X → nada
+    assert classify_near_sync(t, rpm, near, amp * 0.2, x1, fl)["classification"] == "NONE"
+
+
+def test_1x_beat_detected_only_with_near_sync_component():
+    import numpy as np
+    from core.spectrum_diagnostics import detect_1x_beat
+    t = np.arange(0, 80, 0.02); rpm = 2000 + 100 * t            # arranque 2000 → 10 000
+    phase = np.cumsum(rpm / 60.0) * 0.02 * 2 * np.pi
+    delta = 0.0025
+    z = 2.0 + 1.2 * np.exp(-1j * delta * phase)                  # 1X + componente 0.9975X
+    b = detect_1x_beat(t, np.abs(z), rpm)
+    assert b["found"] and abs(b["delta"] - delta) < 0.0006
+    assert not detect_1x_beat(t, np.full(t.size, 2.0) + 0.002 * t, rpm)["found"]   # 1X liso

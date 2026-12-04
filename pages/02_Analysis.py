@@ -2125,9 +2125,50 @@ def _uploaded_trend_block():
         fig.update_layout(yaxis2=dict(title="RPM", overlaying="y", side="right",
                                       showgrid=False, color="#5a6b85",
                                       rangemode="tozero"))
+    # Batido del 1X en arranque/parada: otra componente casi en 1X (pieza que gira con
+    # el eje y desliza) hace pulsar la amplitud. Se sombrea el tramo y se explica abajo.
+    _beats = []
+    if _DATA_SRC == _SRC_WM:
+        from core.spectrum_diagnostics import detect_1x_beat
+        for lab in _sel_amp:
+            tr = tmap[lab]
+            if (tr.variable or "") != "1X" or tr.speed.size != tr.values.size or not stimes[lab]:
+                continue
+            _t0d = stimes[lab][0]
+            _tsec = np.array([(x - _t0d).total_seconds() for x in stimes[lab]])
+            try:
+                _bt = detect_1x_beat(_tsec, tr.values, tr.speed)
+            except Exception:  # noqa: BLE001
+                _bt = {"found": False}
+            if _bt.get("found"):
+                _beats.append((lab, tr.unit or "", _t0d, _bt))
+    for _k, (lab, _u, _t0d, _bt) in enumerate(_beats[:1]):
+        _x0 = _t0d + _dt.timedelta(seconds=_bt["t0"])
+        _x1 = _t0d + _dt.timedelta(seconds=_bt["t1"])
+        fig.add_vrect(x0=_x0, x1=_x1, fillcolor="#e8890c", opacity=0.08, line_width=0,
+                      annotation_text=f"Batido del 1X · período ≈{_bt['period_s']:.1f} s",
+                      annotation_position="top left",
+                      annotation_font=dict(size=11, color="#b4630a"))
     if fig.data:
         st.plotly_chart(fig, use_container_width=True, config=_NOBAR)
         _download_fig_button(fig, _vfile("Tendencia alta tasa"), key="utrend")
+    for lab, _u, _t0d, _bt in _beats:
+        _uu = f" {_u}" if _u else ""
+        st.markdown(
+            "<div style='border-left:4px solid #e8890c;background:#f8fafc;border:1px solid "
+            "#e2e8f2;border-radius:8px;padding:11px 15px;margin-top:8px'>"
+            "<span style='background:#e8890c;color:#fff;border-radius:6px;padding:2px 9px;"
+            "font:700 11px IBM Plex Mono'>BATIDO 1X</span>  "
+            f"<b style='font-size:13px'>{lab} · batido del 1X en el arranque · período "
+            f"≈{_bt['period_s']:.1f} s</b>"
+            "<div style='color:#3a4c66;font-size:12.5px;margin-top:5px'>"
+            f"Entre {_bt['rpm_lo']:,.0f} y {_bt['rpm_hi']:,.0f} rpm el 1X sube y baja de "
+            f"{_bt['amp_lo']:.1f} a {_bt['amp_hi']:.1f}{_uu} de forma periódica. Un desbalance da un "
+            "1X liso; un batido así significa que hay una segunda componente casi a la misma "
+            f"frecuencia del 1X (aquí ≈{_bt['order']:.4f}X: se queda {_bt['delta'] * 100:.2f} % atrás). "
+            "Una pieza que gira con el eje pero desliza (buje en su alojamiento, acople, correa) da "
+            "esta firma. Confírmalo en el Polar (lazos repetidos sobre la crítica) y en el Espectro."
+            "</div></div>", unsafe_allow_html=True)
     if _sel_ph:
         figp = go.Figure()
         for j, lab in enumerate(_sel_ph):
@@ -2841,9 +2882,46 @@ elif view == "Espectro":
                  "300.000 cpm (vel)": 300000, "600.000 cpm (accel)": 600000,
                  "Completo": None}[xsc]
         fig, _hrows = spectrum_figure([_scmap[lab] for lab in ssel], xmax=_xmax)
+        # Medición Watermelon, un canal: subsíncrona (whip/whirl) y casi sincrónica no
+        # entera en TODO el estado estable, antes de dibujar para marcarlas en el espectro.
+        _subd, _subs, _near = None, None, None
+        if len(ssel) == 1 and _DATA_SRC == _SRC_WM and locals().get("_fdir"):
+            try:
+                _subs = _field_subsync(_fdir, ssel[0])
+                if _subs and len(_subs.get("t", [])) >= 3:
+                    from core.spectrum_diagnostics import (classify_near_sync,
+                                                           classify_steady_subsync)
+                    _subd = classify_steady_subsync(
+                        _subs["t"], _subs["rpm"], _subs["sub_cpm"], _subs["sub_amp"],
+                        _subs["x1_amp"], first_critical_rpm=_first_critical(
+                            getattr(rec, "sweeps", [])), unit=_subs.get("unit", ""),
+                        floor=_subs.get("floor"))
+                    if _subs.get("near_cpm"):
+                        _near = classify_near_sync(
+                            _subs["t"], _subs["rpm"], _subs["near_cpm"], _subs["near_amp"],
+                            _subs["x1_amp"], _subs.get("near_floor"),
+                            sub_cpm=(_subd.get("sub_cpm")
+                                     if _subd.get("classification", "NONE") != "NONE" else None),
+                            unit=_subs.get("unit", ""))
+                        if _near.get("classification", "NONE") == "NONE":
+                            _near = None
+            except Exception:  # noqa: BLE001
+                _subd, _near = None, None
         if fig is None:
             st.warning("Espectro: faltan muestras o no se pudo estimar la fs.")
         else:
+            if _near:
+                _nf = float(_near["near_cpm"]); _r0 = float(np.median(_subs["rpm"]))
+                fig.add_vline(x=_nf, line=dict(color="#e8890c", width=1.4, dash="dash"))
+                fig.add_vline(x=_r0 - _nf, line=dict(color="#e8890c", width=1, dash="dot"))
+                # etiquetas bajo la fila 1X–4X, sin tapar el pico 1X
+                fig.add_annotation(x=_nf, y=0.80, yref="paper", xanchor="right", showarrow=False,
+                                   text=f"{_near['ratio']:.3f}X no sincrónica ",
+                                   font=dict(size=11, color="#b4630a"),
+                                   bgcolor="rgba(255,255,255,0.85)")
+                fig.add_annotation(x=_r0 - _nf, y=0.68, yref="paper", xanchor="left", showarrow=False,
+                                   text=" 1X − f", font=dict(size=10, color="#b4630a"),
+                                   bgcolor="rgba(255,255,255,0.85)")
             st.plotly_chart(fig, use_container_width=True, config=_NOBAR)
             if _hrows:
                 _spcols = ["Sensor", "RPM", "Overall", "1X", "2X", "3X", "4X"]
@@ -2881,32 +2959,33 @@ elif view == "Espectro":
                 # Medición Watermelon: subsíncrona en TODO el estado estable (whip a
                 # ráfagas no se ve en una muestra de 32 vueltas). Si es relevante,
                 # reemplaza la tarjeta de armónicos (curso p.351–362).
-                _subd, _subs = None, None
-                if _DATA_SRC == _SRC_WM and locals().get("_fdir"):
-                    try:
-                        _subs = _field_subsync(_fdir, ch.label)
-                        if _subs and len(_subs.get("t", [])) >= 3:
-                            from core.spectrum_diagnostics import classify_steady_subsync
-                            _subd = classify_steady_subsync(
-                                _subs["t"], _subs["rpm"], _subs["sub_cpm"], _subs["sub_amp"],
-                                _subs["x1_amp"], first_critical_rpm=_first_critical(
-                                    getattr(rec, "sweeps", [])), unit=_subs.get("unit", ""),
-                                floor=_subs.get("floor"))
-                    except Exception:  # noqa: BLE001
-                        _subd = None
                 if _subd and _subd.get("classification", "NONE") != "NONE":
                     diagS = {"status": _subd["status"], "headline": _subd["headline"],
                              "narrative": _subd["narrative"],
                              "color": "#dc3545" if _subd["classification"] == "WHIP" else "#e8890c"}
-                _col = diagS.get("color", "#8090a6")
-                st.markdown(
-                    f"<div style='border-left:4px solid {_col};background:#f8fafc;border:1px "
-                    f"solid #e2e8f2;border-radius:8px;padding:11px 15px;margin-top:8px'>"
-                    f"<span style='background:{_col};color:#fff;border-radius:6px;padding:2px "
-                    f"9px;font:700 11px IBM Plex Mono'>{diagS.get('status','')}</span>  "
-                    f"<b style='font-size:13px'>{diagS.get('headline','')}</b>"
-                    f"<div style='color:#3a4c66;font-size:12.5px;margin-top:5px'>"
-                    f"{diagS.get('narrative','')}</div></div>", unsafe_allow_html=True)
+                _cards = []
+                if _near:
+                    _cards.append({"status": _near["status"], "headline": _near["headline"],
+                                   "narrative": _near["narrative"], "color": "#e8890c"})
+                    # «Posible desbalance» a secas ocultaba la componente: queda como nota.
+                    if diagS.get("headline") == "Posible desbalance":
+                        _u1 = (_subs or {}).get("unit", "")
+                        diagS = {"status": "1X", "color": "#3b6ea5",
+                                 "headline": (f"1X dominante · {float(np.median(_subs['x1_amp'])):.2f} {_u1}"
+                                              if _subs else "1X dominante"),
+                                 "narrative": "Además, compatible con desbalance. Confírmalo con Polar "
+                                              "y Bode (fase estable entre arranques)."}
+                _cards.append(diagS)
+                for diagS in _cards:
+                    _col = diagS.get("color", "#8090a6")
+                    st.markdown(
+                      f"<div style='border-left:4px solid {_col};background:#f8fafc;border:1px "
+                      f"solid #e2e8f2;border-radius:8px;padding:11px 15px;margin-top:8px'>"
+                      f"<span style='background:{_col};color:#fff;border-radius:6px;padding:2px "
+                      f"9px;font:700 11px IBM Plex Mono'>{diagS.get('status','')}</span>  "
+                      f"<b style='font-size:13px'>{diagS.get('headline','')}</b>"
+                      f"<div style='color:#3a4c66;font-size:12.5px;margin-top:5px'>"
+                      f"{diagS.get('narrative','')}</div></div>", unsafe_allow_html=True)
             if (len(ssel) == 1 and locals().get("_subd")
                     and _subd.get("classification", "NONE") != "NONE" and _subs):
                 _sf = go.Figure()
@@ -3547,10 +3626,22 @@ elif view == "Shaft Centerline":
         # (antes se recortaba en arcos) y se avisa — el claro no corresponde al eje.
         _ext = float(np.nanmax(np.hypot(_px, _py))) if np.size(_px) else 0.0
         _scl_out = bool(_is_gap and rad > 0 and _ext > rad * 1.02)
+        # Sale por ABAJO (pasa por debajo del reposo): el SCL asume reposo en el fondo;
+        # si el eje en reposo no estaba apoyado ahí, o el claro real es mayor, la
+        # trayectoria baja del «fondo». No es babbitt (RK-SIGA-01 07:54: −0.47 mil,
+        # 11.15 vs radio 10.51). Babbitt/claro errado solo si sale por arriba o lados.
+        _scl_below = 0.0
+        if _scl_out and np.size(_py):
+            _jo = int(np.nanargmax(np.hypot(_px, _py)))
+            if float(_py[_jo]) < -0.7 * rad:
+                _scl_below = float(max(0.0, -rad - float(np.nanmin(_py))))
         if _scl_out:
             _axr = max(_axr, _ext * 1.12)
             # ε no es válido con un claro que no corresponde: no afirmar «contacto».
-            status, color = "CLARO NO CORRESPONDE · ε NO VÁLIDO", "#94a3b8"
+            if _scl_below > 0:
+                status, color = "REPOSO NO EN EL FONDO · ε NO VÁLIDO", "#3b6ea5"
+            else:
+                status, color = "CLARO NO CORRESPONDE · ε NO VÁLIDO", "#94a3b8"
             _no_clr = True
         fig.update_xaxes(title=_xl, scaleanchor="y", scaleratio=1, zeroline=True,
                          range=[-_axr, _axr])
@@ -3569,7 +3660,14 @@ elif view == "Shaft Centerline":
                                       line=dict(color="#fff", width=1)),
                           hoverinfo="skip"))
         _figs = _layout(fig, f"Shaft Centerline · {b.name}", h=540)
-        if _scl_out:
+        if _scl_out and _scl_below > 0:
+            st.info(f"Reposo no en el fondo: en saltos el eje baja hasta {_scl_below:.{_dp + 1}f} {_gu} "
+                    f"por debajo de su posición de reposo y llega a {_ext:.{_dp + 1}f} {_gu} del centro "
+                    f"(radio {rad:.{_dp + 1}f} {_gu}). El SCL asume que en reposo el eje está apoyado en "
+                    f"el fondo; aquí no lo estaba, o el claro real es mayor (≥ {2 * _ext:.{_dp}f} {_gu} "
+                    "diametral). Completa el chequeo de claro con el rotor parado: empuja abajo, "
+                    "izquierda y derecha y anota las sondas en Machines → Bearings.")
+        elif _scl_out:
             st.warning(f"La trayectoria del eje llega a {_ext:.{_dp + 1}f} {_gu} del centro, más que el "
                        f"radio del claro ({rad:.{_dp + 1}f} {_gu}): el claro no corresponde a este cojinete. "
                        "Revisa el Ø del eje / claro en Machines → Bearings (curso p.310: si el movimiento "

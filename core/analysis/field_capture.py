@@ -446,7 +446,8 @@ def steady_subsync(rec_dir: str, label: str, block_revs: int = 64,
     k, unit = _scale(metas[ci])
     x = X[ci] * k
     st_idx = np.where(rpm >= top_frac * float(rpm.max()))[0]
-    out = {"t": [], "rpm": [], "sub_cpm": [], "sub_amp": [], "x1_amp": [], "floor": [], "unit": unit}
+    out = {"t": [], "rpm": [], "sub_cpm": [], "sub_amp": [], "x1_amp": [], "floor": [], "unit": unit,
+           "near_cpm": [], "near_amp": [], "near_floor": []}
     if st_idx.size < block_revs:
         return out
     j0, j1 = int(st_idx[0]), int(st_idx[-1])
@@ -481,4 +482,16 @@ def steady_subsync(rec_dir: str, label: str, block_revs: int = 64,
         out["sub_amp"].append(float(mag[ks]))
         out["x1_amp"].append(float(mag[max(0, k1 - 2):k1 + 3].max()))
         out["floor"].append(float(np.median(mag[m])))          # piso de ruido de la banda
+        # Casi sincrónica NO entera (0.60X … 1X − 3 bins): pieza que gira con el eje pero
+        # desliza (buje en su alojamiento, acople, correa). RK-SIGA-01 07:54: 0.82→0.87X.
+        mn = (fr >= 0.60 * r) & (fr <= (1.0 - 3.0 / block_revs) * r)
+        if np.any(mn):
+            kn = int(np.argmax(np.where(mn, mag, 0.0)))
+            out["near_cpm"].append(float(fr[kn]))
+            out["near_amp"].append(float(mag[kn]))
+            out["near_floor"].append(float(np.median(mag[mn])))
+        else:
+            out["near_cpm"].append(float("nan"))
+            out["near_amp"].append(0.0)
+            out["near_floor"].append(0.0)
     return out
