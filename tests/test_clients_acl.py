@@ -157,7 +157,7 @@ def test_admin_sees_everything():
 
 
 def test_specialist_sees_everything():
-    spec = CallerScope(role="specialist", name="Jessica")
+    spec = CallerScope(role="specialist", name="Especialista")
     assert filter_matches(ECOPETROL_REPORT, spec) is True
     assert filter_matches(PAREX_REPORT, spec) is True
     assert filter_matches(REFO_REPORT, spec) is True

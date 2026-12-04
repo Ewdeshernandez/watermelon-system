@@ -111,7 +111,7 @@ historico inmutable de PDFs.
 
 Cada usuario tiene su propio espacio de reportes
 (data/users/{email_slug}/...) — fin del bug de pisarse el
-trabajo entre Ewdes y J Suarez.
+trabajo entre Ewdes y otro especialista.
 
 Permisos por role:
 - admin       ve y edita todo
@@ -171,7 +171,7 @@ echo "     - El footer SCADA dice v3.3.0"
 echo "     - Reports tiene la nueva sección 'Archivo histórico' al pie"
 echo "     - El Home tiene el toggle 'Solo mía / Toda la actividad'"
 echo ""
-echo "  2. Probá el aislamiento con vos + J Suarez:"
+echo "  2. Probá el aislamiento con vos + otro especialista:"
 echo "     Vos:    crear reporte con 5 items, archivar PDF marcando"
 echo "             'compartir con cliente'"
 echo "     Jsuar:  abrir Reports → debe estar VACÍO (no los tuyos)"

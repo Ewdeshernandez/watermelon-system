@@ -11,7 +11,7 @@
 #
 #   ► AISLAMIENTO DE REPORTES POR USUARIO
 #     Antes: data/report_state.json era GLOBAL (compartido). Si
-#       Ewdes y J Suarez trabajaban al mismo tiempo, se pisaban
+#       Ewdes y otro especialista trabajaban al mismo tiempo, se pisaban
 #       el reporte mutuamente.
 #     Ahora: data/users/{email_slug}/report_state.json — cada user
 #       tiene su propio espacio aislado. Mismo aplica a drafts
@@ -203,15 +203,15 @@ echo "================================================================"
 echo ""
 echo " ► QUEDA POR HACER:"
 echo "  1. Esperar redeploy de wm-test.streamlit.app (~60 seg)"
-echo "  2. Probar el flujo completo con TÚ + J Suarez en paralelo:"
+echo "  2. Probar el flujo completo con TÚ + otro especialista en paralelo:"
 echo ""
 echo "     Vos en una ventana:"
 echo "       - Login como ehernandez@sigasas.com"
 echo "       - Ir a Reports, agregar 5 items, guardar como draft"
 echo "       - Generar PDF, ARCHIVARLO marcando 'compartir con cliente'"
 echo ""
-echo "     J Suarez en otra ventana (otro browser o incognito):"
-echo "       - Login como jsuarez@sigasas.com"
+echo "     otro especialista en otra ventana (otro browser o incognito):"
+echo "       - Login como especialista@sigasas.com"
 echo "       - Ir a Reports → debe ver SU reporte vacío (no los de Ewdes)"
 echo "       - Agregar 3 items propios, guardar"
 echo "       - Probar 'Inspeccionar reporte de otro especialista' →"
@@ -221,7 +221,7 @@ echo ""
 echo "     Vos otra vez:"
 echo "       - Ir a Reports → debe seguir teniendo TUS items intactos"
 echo "       - Ir al tab 'Archivo histórico' → debes ver el PDF que"
-echo "         archivaste + (si J Suarez también archivó alguno) el de él"
+echo "         archivaste + (si otro especialista también archivó alguno) el de él"
 echo ""
 echo "  3. Si todo OK, mergeamos a main como v3.3.0 con script aparte."
 echo ""

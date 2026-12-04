@@ -19,7 +19,7 @@ git commit -m "feat(20A): multi-tenant ACL — registry de clientes + filtrado p
   ► data/clients.json (NUEVO)
     Registry single-source-of-truth de:
       - admins:      [{Ewdes, ehernandez@sigasas.com, +573008888883}]
-      - specialists: [Jessica Suarez, Natalia Lopez]
+      - specialists: [2 especialistas]
       - clients:     [Ecopetrol-Magnex, Parex, Refoenergy] (precargados)
 
   ► core/clients.py (NUEVO)
