@@ -211,3 +211,28 @@ def test_1x_beat_span_is_one_contiguous_stretch_not_whole_run():
     z = 2.0 + 1.2 * np.exp(-1j * 0.0025 * phase)
     b = detect_1x_beat(t, np.abs(z), rpm)
     assert b["found"] and b["t1"] < 100 and b["t0"] < 20
+
+
+def test_drifting_subsync_not_called_fixed_when_only_late_bursts_are_big():
+    """RK-SIGA-01 13:06: la línea sube 8 460 → 8 900 cpm a 9 993 rpm, pero solo las
+    ráfagas del final pasan el 20 % del 1X → antes salía «subsíncrona fija»."""
+    from core.spectrum_diagnostics import classify_near_sync, same_as_near_sync
+    n = 60
+    t = np.arange(n) * 1.4; rpm = np.full(n, 9993.0)
+    f = np.linspace(8460, 8900, n); a = np.r_[np.full(40, 0.45), np.full(20, 0.78)]
+    x1 = np.full(n, 3.4); fl = np.full(n, 0.02)
+    sub = classify_steady_subsync(t, rpm, f, a, x1, first_critical_rpm=1877, unit="mil pp", floor=fl)
+    assert sub["classification"] == "SUBSYNC" and not sub["fixed"]
+    assert sub["drift_from_cpm"] < 8650 < sub["drift_to_cpm"]
+    assert "fija entre" not in sub["narrative"] and "deriva" in sub["headline"]
+    near = classify_near_sync(t, rpm, f, a, x1, fl, unit="mil pp")
+    assert same_as_near_sync(sub, near, 9993.0)          # misma línea → se informa una vez
+
+
+def test_fixed_subsync_still_fixed_and_whip_not_merged_with_near():
+    from core.spectrum_diagnostics import same_as_near_sync
+    amp = [1.2, 1.4, 0.1, 0.1, 0.1, 1.3, 1.5, 0.1, 0.1, 0.1, 1.1, 1.2] * 2
+    t, rpm, f, a, x1 = _blocks(amp)
+    w = classify_steady_subsync(t, rpm, f, a, x1, first_critical_rpm=2423, floor=np.full(len(amp), 0.02))
+    assert w["classification"] == "WHIP" and w["fixed"] and w["drift_from_cpm"] is None
+    assert not same_as_near_sync(w, {"classification": "NEAR_SYNC", "near_cpm": 8000.0}, 9100.0)
