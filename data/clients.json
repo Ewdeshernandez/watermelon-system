@@ -1,13 +1,13 @@
 {
   "_meta": {
     "version": "1.0.0",
-    "last_updated": "2026-07-02",
-    "description": "Registry multi-tenant de Watermelon System. Define admins, specialists y clientes con sus accesos (WhatsApp + API key) y filtros de visibilidad. Editar este archivo es la forma OFICIAL de gestionar accesos hasta que llegue el Admin UI (Ciclo 20B). Cada cambio queda versionado en git.",
     "convention": {
+      "asset_tags": "Lista informativa de tags de activos del cliente (no afecta filtrado, sirve para UI y onboarding).",
       "phone_format": "Sin '+' inicial, sin espacios. Ej: '573008888883'.",
-      "match_strings": "Substrings (case-insensitive) que deben aparecer en report_meta.client / instance_tag / asset_class / train_description del sidecar para que un reporte sea visible para ese cliente.",
-      "asset_tags": "Lista informativa de tags de activos del cliente (no afecta filtrado, sirve para UI y onboarding)."
-    }
+      "match_strings": "Substrings (case-insensitive) que deben aparecer en report_meta.client / instance_tag / asset_class / train_description del sidecar para que un reporte sea visible para ese cliente."
+    },
+    "description": "Registry multi-tenant de Watermelon System. Define admins, specialists y clientes con sus accesos (WhatsApp + API key) y filtros de visibilidad. Editar este archivo es la forma OFICIAL de gestionar accesos hasta que llegue el Admin UI (Ciclo 20B). Cada cambio queda versionado en git.",
+    "last_updated": "2026-11-27"
   },
   "admins": [
     {
@@ -20,36 +20,68 @@
   ],
   "specialists": [
     {
-      "name": "Jessica Suarez",
-      "email": "jsuarez@sigasas.com",
+      "name": "Angel Leiva",
+      "email": "aleiva@sigasas.com",
       "whatsapp_numbers": [
-        "573106776206"
+        "573144336340"
       ]
     },
     {
-      "name": "Natalia Lopez",
-      "email": "nlopez@sigasas.com",
+      "name": "Camilo Quintero",
+      "email": "cquintero@sigasas.com",
       "whatsapp_numbers": [
-        "573219826271"
+        "573156953690"
+      ]
+    },
+    {
+      "name": "Mauricio Acevedo",
+      "email": "macevedo@sigasas.com",
+      "whatsapp_numbers": [
+        "573024907761"
       ]
     }
   ],
   "clients": [
     {
       "id": "parex_sgt300",
-      "display_name": "Parex Resources",
-      "match_strings": [
-        "parex"
-      ],
+      "api_key": "",
       "asset_tags": [
         "SGT300A",
         "SGT300B"
       ],
-      "whatsapp_numbers": [],
-      "api_key": "",
+      "display_name": "Parex Resources",
       "owner_emails": [
-        "melky.garzon@parexresources.com"
-      ]
+        "melky.garzon@parexresources.com",
+        "ehernandez+parex@sigasas.com"
+      ],
+      "match_strings": [
+        "parex"
+      ],
+      "whatsapp_numbers": []
+    },
+    {
+      "id": "cliente_demo",
+      "api_key": "",
+      "asset_tags": [
+        "TG-DEMO-01"
+      ],
+      "display_name": "Cliente Demo",
+      "owner_emails": [],
+      "match_strings": [
+        "cliente demo"
+      ],
+      "whatsapp_numbers": []
+    },
+    {
+      "id": "siga_group_sas",
+      "api_key": "",
+      "asset_tags": [],
+      "display_name": "Siga Group SAS",
+      "owner_emails": [],
+      "match_strings": [
+        "siga group"
+      ],
+      "whatsapp_numbers": []
     }
   ]
 }
