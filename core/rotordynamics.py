@@ -524,8 +524,12 @@ def _refine_critical_fine(raw, peak_rpm: float, fwhm: float, bin_rpm: float = 20
     n1, n2, f = _compute_fwhm_at_minus3db(rs, am, k)
     if not (np.isfinite(f) and f > 0):
         return None
-    # cordura: el refinamiento no puede mover la crítica fuera de su banda original
-    if abs(rs[k] - peak_rpm) > fwhm or not (0.4 * fwhm <= f <= 1.5 * fwhm):
+    # cordura: el refinamiento no puede mover la crítica fuera de su banda original.
+    # Límite inferior por RESOLUCIÓN (≥ 2 bandas finas), no 0.4·FWHM grueso: con bandas
+    # de ~66 rpm una crítica angosta sale aplanada (FWHM 262) y la fina real (96 rpm,
+    # RK-SIGA-01 08:55 plano Y) se descartaba → web 1901 rpm/8.1 mil/Q 7 vs real
+    # 1863/10.2/Q 19.5.
+    if abs(rs[k] - peak_rpm) > fwhm or not (max(2.0 * bin_rpm, 0.25 * fwhm) <= f <= 1.5 * fwhm):
         return None
     return float(rs[k]), float(am[k]), float(n1), float(n2), float(f)
 

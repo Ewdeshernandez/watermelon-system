@@ -144,3 +144,20 @@ def test_api684_higher_q_requires_more_margin():
         q_factor=10.0,
     )
     assert m_high_q.required_margin_pct >= m_low_q.required_margin_pct
+
+
+def test_refine_keeps_narrow_critical_flattened_by_coarse_bins():
+    """Coarse bands (~66 rpm) flatten a narrow critical (fine FWHM ≈ 96 rpm): the
+    fine refinement must be accepted, not rejected for being < 0.4 × coarse FWHM
+    (RK-SIGA-01 08:55 plane Y: 1901/8.1/Q 7 shown vs 1863/10.2/Q 19.5 real)."""
+    import numpy as np
+    from core.rotordynamics import _refine_critical_fine
+    r = np.linspace(1300, 2500, 900)
+    wn, z = 1865.0, 1.0 / (2 * 19.5)
+    w = r / wn
+    h = w ** 2 / ((1 - w ** 2) + 2j * z * w)
+    amp, ph = 0.5 * np.abs(h), np.degrees(-np.angle(h)) % 360
+    out = _refine_critical_fine((r, amp, ph), peak_rpm=1901.0, fwhm=262.0)
+    assert out is not None
+    pk, a, n1, n2, f = out
+    assert abs(pk - 1865) < 25 and 70 < f < 130
