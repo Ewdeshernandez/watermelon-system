@@ -904,6 +904,18 @@ def detect_1x_beat(
     if keep.sum() < min_windows:
         return none
     hk = [h for h, k in zip(hits, keep) if k]
+    # Tramo CONTIGUO más largo: en arranque + parada hay ventanas en la subida y en la
+    # bajada; min/max de todas pintaba el estado estable de en medio como «batido».
+    grp, cur = [], [hk[0]]
+    for h in hk[1:]:
+        if h[0] <= cur[-1][1] + step_s:
+            cur.append(h)
+        else:
+            grp.append(cur); cur = [h]
+    grp.append(cur)
+    hk = max(grp, key=len)
+    if len(hk) < min_windows:
+        return none
     t0, t1 = min(h[0] for h in hk), max(h[1] for h in hk)
     seg = (t >= t0) & (t <= t1)
     lo, hi = (np.percentile(a[seg], [5, 95]) if seg.any() else (float(a.min()), float(a.max())))
@@ -911,4 +923,4 @@ def detect_1x_beat(
     return {"found": True, "t0": t0, "t1": t1, "period_s": per, "delta": dm,
             "order": 1.0 - dm, "amp_lo": float(lo), "amp_hi": float(hi),
             "rpm_lo": float(min(h[3] for h in hk)), "rpm_hi": float(max(h[3] for h in hk)),
-            "windows": int(keep.sum())}
+            "windows": len(hk)}
