@@ -16,12 +16,94 @@ Hardware objetivo: cDAQ-9178 (8 slots) + N×NI-9234 (4ch IEPE 24-bit 51.2kHz).
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 
 from core.modal.acq_backend import _build_phys_channel, _nearest_valid_rate
 from core.remote_monitoring.stream_source import StreamConfig, StreamSource
+
+
+def phys_channel_for(chassis: str, ch, dev_names) -> str:
+    """Canal físico del BNC. Usa '<chasis>Mod<slot>/ai<i>' si ese módulo existe; si
+    el chasis tiene otro nombre en el driver (p. ej. 'cDAQ9185-1F2A3BMod1'), toma el
+    ÚNICO dispositivo que termina en 'Mod<slot>'. Sin lista de dispositivos → nombre
+    por defecto (el driver dará un error claro si no existe)."""
+    default = _build_phys_channel(chassis, ch)
+    names = list(dev_names or [])
+    want = f"{chassis}Mod{ch.module_slot}"
+    if not names or want in names:
+        return default
+    hits = [n for n in names if n.endswith(f"Mod{ch.module_slot}")]
+    if len(hits) == 1:
+        return f"{hits[0]}/ai{ch.channel_index}"
+    return default
+
+
+def _slot_of(name: str) -> int:
+    import re
+    m = re.search(r"Mod(\d+)$", name or "")
+    return int(m.group(1)) if m else 0
+
+
+def _bnc_span(slot: int) -> str:
+    a = (slot - 1) * 4 + 1
+    return f"BNC {a}–{a + 3}"
+
+
+def module_fit_error(channels, dev_info: Dict[str, Dict[str, Any]], chassis: str) -> Optional[str]:
+    """Revisa, ANTES de arrancar, que cada sensor esté en un módulo que lo puede
+    medir. dev_info = {nombre_dispositivo: {"type": "NI 9234", "vmax": 5.0}}.
+    Devuelve un mensaje claro (qué sonda, en qué BNC, qué módulo hay en cada
+    ranura y a dónde moverla) o None si todo cabe."""
+    if not dev_info:
+        return None
+    names = list(dev_info)
+    bad = []
+    for ch in channels:
+        dev = phys_channel_for(chassis, ch, names).split("/")[0]
+        info = dev_info.get(dev)
+        if not info or not info.get("vmax"):
+            continue
+        if float(ch.voltage_range) > float(info["vmax"]) + 1e-6:
+            bad.append((ch, dev, info))
+    if not bad:
+        return None
+    big = sorted({(n, i["type"], i["vmax"]) for n, i in dev_info.items()
+                  if i.get("vmax") and i["vmax"] >= max(float(c.voltage_range) for c, _, _ in bad)},
+                 key=lambda t: _slot_of(t[0]))
+    lines = []
+    for ch, dev, info in bad:
+        lines.append(f"• {ch.name.replace('_', '')} (BNC {ch.bnc_port}) necesita ±{ch.voltage_range:g} V "
+                     f"(sonda de proximidad / keyphasor: gap DC ≈ −10 V), pero el BNC {ch.bnc_port} es "
+                     f"{dev} = {info['type']} (máx ±{info['vmax']:g} V).")
+    mods = " · ".join(f"{_bnc_span(_slot_of(n))} = {i['type']} (±{i['vmax']:g} V)"
+                      for n, i in sorted(dev_info.items(), key=lambda kv: _slot_of(kv[0])) if _slot_of(n))
+    fix = (f"Conecta esas sondas a {', '.join(_bnc_span(_slot_of(n)) + ' (' + t + ')' for n, t, _ in big)} "
+           f"y cambia su BNC en Configuration → Sensors & layout." if big else
+           "Ningún módulo del chasis soporta ese rango: las sondas de proximidad necesitan una NI 9229.")
+    return ("Hay sensores conectados a un módulo que no los puede medir:\n" + "\n".join(lines) +
+            f"\n\nMódulos del chasis: {mods}\n\n{fix}")
+
+
+def _device_info() -> Dict[str, Dict[str, Any]]:
+    """{dispositivo: {type, vmax}} desde el driver (vmax = mayor rango de voltaje AI)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        from nidaqmx.system import System as _Sys
+        for d in _Sys.local().devices:
+            try:
+                rngs = [abs(float(x)) for x in (d.ai_voltage_rngs or [])]
+            except Exception:  # noqa: BLE001
+                rngs = []
+            try:
+                pt = str(d.product_type)
+            except Exception:  # noqa: BLE001
+                pt = "?"
+            out[d.name] = {"type": pt, "vmax": max(rngs) if rngs else 0.0}
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 class NIStreamSource(StreamSource):
@@ -53,10 +135,15 @@ class NIStreamSource(StreamSource):
         fs = _nearest_valid_rate(cfg.sample_rate_hz)
         chunk = cfg.block_samples
 
+        dev_info = _device_info()
+        dev_names = list(dev_info)
+        _err = module_fit_error(cfg.channels, dev_info, cfg.chassis_name)
+        if _err:
+            raise RuntimeError(_err)
         task = nidaqmx.Task()
         try:
             for ch in cfg.channels:
-                phys = _build_phys_channel(cfg.chassis_name, ch)
+                phys = phys_channel_for(cfg.chassis_name, ch, dev_names)
                 coup = (ch.coupling or "").upper()
                 if coup == "IEPE":
                     task.ai_channels.add_ai_accel_chan(

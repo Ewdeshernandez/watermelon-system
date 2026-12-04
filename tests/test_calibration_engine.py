@@ -203,3 +203,62 @@ if __name__ == "__main__":
             failed += 1
     print(f"\n{passed} passed, {failed} failed")
     sys.exit(1 if failed else 0)
+
+
+# ---------------------------------------------------------------------
+# Transmisor 4-20 mA (Metrix ST5491E y similares)
+# ---------------------------------------------------------------------
+import pytest  # noqa: E402
+from core.calibration import (  # noqa: E402
+    analyze_transmitter_linearity, transmitter_ideal_ma, transmitter_sensitivity,
+)
+from core.calibration.standards import transmitter_test_plan  # noqa: E402
+
+
+def test_transmitter_ideal_current():
+    assert transmitter_ideal_ma(0.0, 1.0) == 4.0
+    assert transmitter_ideal_ma(0.5, 1.0) == 12.0
+    assert transmitter_ideal_ma(25.4, 25.4) == 20.0
+
+
+def test_transmitter_perfect_passes():
+    lv = [0, 0.1, 0.25, 0.5, 0.75, 1.0]
+    ma = [transmitter_ideal_ma(v, 1.0) for v in lv]
+    a = analyze_transmitter_linearity(lv, ma, full_scale=1.0)
+    assert a["pass"] and a["pass_zero"] and a["pass_fs"]
+    assert abs(a["sensitivity"] - 16.0) < 1e-9
+    assert a["max_err_ma"] < 1e-9 and a["max_lin_pct_span"] < 1e-9
+
+
+def test_transmitter_zero_out_of_tol_fails():
+    lv = [0, 0.5, 1.0]
+    a = analyze_transmitter_linearity(lv, [4.15, 12.0, 20.0], full_scale=1.0)
+    assert a["pass_zero"] is False and not a["pass"]
+    assert abs(a["zero_err_ma"] - 0.15) < 1e-9
+
+
+def test_transmitter_fs_limit_is_04ma():
+    lv = [0, 1.0]
+    assert analyze_transmitter_linearity(lv, [4.0, 20.39], full_scale=1.0)["pass"]
+    a = analyze_transmitter_linearity(lv, [4.0, 20.41], full_scale=1.0)
+    assert not a["pass"] and a["pass_fs"] is False
+
+
+def test_transmitter_indicator_optional():
+    lv = [0, 0.5, 1.0]
+    a = analyze_transmitter_linearity(lv, [4.0, 12.0, 20.0], full_scale=1.0,
+                                      indicator=[0.0, 0.51, None])
+    assert a["indicator"]["max_err_pct_fs"] == pytest.approx(1.0)
+    assert a["indicator"]["rows"][2] is None
+
+
+def test_transmitter_sensitivity_uses_measured_zero():
+    s = transmitter_sensitivity([0.5, 0.1], [12.05, 5.65], zero_ma=4.05)
+    assert s == pytest.approx([16.0, 16.0])
+
+
+def test_transmitter_plan_respects_shaker_accel_limit():
+    p = transmitter_test_plan(1.0, "in/s pk", max_accel_g=2.0)
+    assert [r["expected_ma"] for r in p["amplitude"]] == [4.0, 5.6, 8.0, 12.0, 16.0, 20.0]
+    assert all(r["accel_g"] <= 2.0 + 1e-9 for r in p["frequency"])
+    assert any(r["reduced"] for r in p["frequency"] if r["freq_hz"] >= 500)

@@ -33,6 +33,11 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64
+; Si la app sigue abierta (adquisición, hilos), el instalador la CIERRA antes de
+; reemplazar archivos (antes: "DeleteFile failed; code 5. Access is denied").
+CloseApplications=force
+CloseApplicationsFilter=*.exe,*.dll,*.pyd
+RestartApplications=no
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"

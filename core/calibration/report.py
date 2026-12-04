@@ -189,10 +189,91 @@ def _freq_result_rows(a: Dict[str, Any]) -> List[List[str]]:
     ]
 
 
+def _st(v: Any) -> str:
+    if v is None:
+        return "—"
+    return "PASA" if v else "FALLA"
+
+
+def _tx_result_rows(a: Dict[str, Any]) -> List[List[str]]:
+    lu = a.get("level_unit", "")
+    rows = []
+    if a.get("zero_measured_ma") is not None:
+        rows.append(["Cero (sin vibración)",
+                     f"{_fmt(a['zero_measured_ma'], 3)} mA  "
+                     f"({_fmt(a['zero_err_ma'], 3)} mA)",
+                     f"4.000 ± {_fmt(a['zero_tol_ma'], 1)} mA", _st(a["pass_zero"])])
+    if a.get("fs_measured_ma") is not None:
+        rows.append([f"Fondo de escala ({_fmt(a['full_scale'], 2)} {lu})",
+                     f"{_fmt(a['fs_measured_ma'], 3)} mA  ({_fmt(a['fs_err_ma'], 3)} mA)",
+                     f"20.000 ± {_fmt(a['point_tol_ma'], 1)} mA", _st(a["pass_fs"])])
+    rows += [
+        ["Máx. error punto a punto",
+         f"{_fmt(a['max_err_ma'], 3)} mA ({_fmt(a['max_err_pct_span'], 2)} %span)",
+         f"± {_fmt(a['point_tol_ma'], 1)} mA (± {_fmt(a['point_tol_ma'] / a['span_ma'] * 100, 1)} %span)",
+         a["verdict"]],
+        ["Sensibilidad (best-fit)",
+         f"{_fmt(a['sensitivity'], 3)} {a['sensitivity_unit']}  "
+         f"({_fmt(a['sens_err_pct'], 2)} %)",
+         f"nominal {_fmt(a['nominal_sensitivity'], 3)}", "—"],
+        ["Cero best-fit (intercepto)", f"{_fmt(a['intercept_ma'], 3)} mA", "4.000 mA", "—"],
+        ["No-linealidad best-fit", f"{_fmt(a['max_lin_pct_span'], 2)} %span",
+         f"ref. API 670 ≤ {_fmt(a['lin_ref_pct'], 0)} %",
+         "cumple ref." if a.get("pass_lin_ref") else "excede ref."],
+    ]
+    ind = a.get("indicator")
+    if ind:
+        rows.append(["Indicador LCD integral", f"máx. {_fmt(ind['max_err_pct_fs'], 2)} %FS",
+                     f"± {_fmt(ind['tol_pct_fs'], 1)} %FS", _st(ind["pass"])])
+    return rows
+
+
+def _tx_points_table(a: Dict[str, Any], styles) -> Table:
+    lu = a.get("level_unit", "")
+    ind = (a.get("indicator") or {}).get("rows")
+    rows = []
+    for i, v in enumerate(a["x"]):
+        r = [_fmt(v, 3), _fmt(a["ideal_ma"][i], 3), _fmt(a["y"][i], 3),
+             _fmt(a["err_ma"][i], 3), _fmt(a["err_pct_span"][i], 2),
+             f"± {_fmt(a['tol_ma'][i], 1)}"]
+        if ind:
+            r.append(_fmt(ind[i]["reading"], 2) if ind[i] else "—")
+        r.append("PASA" if a["point_pass"][i] else "FALLA")
+        rows.append(r)
+    heads = [f"Aplicado [{lu}]", "Ideal [mA]", "Medido [mA]", "Error [mA]",
+             "Error [%span]", "Tol. [mA]"]
+    widths = [2.6, 2.1, 2.2, 2.0, 2.2, 1.8]
+    if ind:
+        heads.append("LCD"); widths.append(1.5)
+    heads.append("Estado"); widths.append(1.8)
+    return _grid_table(heads, rows, styles, col_widths=[w * cm for w in widths],
+                       verdict_col=len(heads) - 1)
+
+
+def _freq_points_table(a: Dict[str, Any], styles) -> Optional[Table]:
+    lv, ma = a.get("levels"), a.get("current_ma")
+    if not lv or not ma:
+        return None
+    lu = a.get("level_unit", "")
+    rows = []
+    for i, f in enumerate(a["x"]):
+        inb = a["in_band"][i]
+        ok = abs(a["dev_db"][i]) <= a["tol_db"] + 1e-9
+        rows.append([_fmt(f, 0), _fmt(lv[i], 3), _fmt(ma[i], 3), _fmt(a["y"][i], 3),
+                     _fmt(a["dev_db"][i], 2),
+                     ("PASA" if ok else "FALLA") if inb else "fuera banda"])
+    return _grid_table([ "Frecuencia [Hz]", f"Nivel [{lu}]", "Medido [mA]",
+                         f"Sens. [{a.get('sens_unit','')}]", "Desv. [dB]", "Estado"],
+                       rows, styles,
+                       col_widths=[c * cm for c in (2.6, 2.6, 2.6, 3.6, 2.4, 2.4)],
+                       verdict_col=5)
+
+
 _RESULT_BUILDERS = {
     "proximity": _prox_result_rows,
     "amplitude": _amp_result_rows,
     "frequency": _freq_result_rows,
+    "transmitter": _tx_result_rows,
 }
 
 
@@ -299,7 +380,8 @@ def build_calibration_pdf(*, meta: Dict[str, Any],
             ("Ensayo", _kind_label(kind)),
             ("Fecha", meta.get("report_date") or datetime.now().strftime("%d/%m/%Y")),
             ("Norma", lp.get("norm", "API 670 5.ª ed.")),
-        ], styles))
+        ] + [(k, str(v)) for k, v in (lp.get("conditions") or {}).items()
+             if str(v or "").strip()], styles))
         body.append(Spacer(1, 0.3 * cm))
 
         builder = _RESULT_BUILDERS.get(
@@ -310,10 +392,25 @@ def build_calibration_pdf(*, meta: Dict[str, Any],
             col_widths=[5.4 * cm, 5.0 * cm, 3.6 * cm, 2.4 * cm], verdict_col=3))
         body.append(Spacer(1, 0.3 * cm))
 
+        if kind == "transmitter":
+            body.append(_tx_points_table(a, styles))
+            body.append(Spacer(1, 0.3 * cm))
+        elif kind == "frequency":
+            _ft = _freq_points_table(a, styles)
+            if _ft is not None:
+                body.append(_ft)
+                body.append(Spacer(1, 0.3 * cm))
+
         png = curve_png(stype, a, kind=kind, title=f"{tag} — {_kind_label(kind)}")
         if png:
-            img_h = 12.2 if stype == "proximity" else (7.0 if kind == "frequency" else 9.4)
-            body.append(Image(io.BytesIO(png), width=15.0 * cm, height=img_h * cm))
+            _has_pts = kind == "transmitter" or (kind == "frequency" and a.get("levels"))
+            img_h = (12.2 if stype == "proximity"
+                     else (5.2 if _has_pts else 7.0) if kind == "frequency"
+                     else 8.2 if kind == "transmitter" else 9.4)
+            # Mantener ancho/alto proporcionales al reducir altura.
+            _ratio = {5.2: 7.0, 8.2: 10.2}.get(img_h)
+            img_w = 15.0 * (img_h / _ratio) if _ratio else 15.0
+            body.append(Image(io.BytesIO(png), width=img_w * cm, height=img_h * cm))
 
         body.append(Spacer(1, 0.2 * cm))
 
@@ -334,8 +431,14 @@ def build_calibration_pdf(*, meta: Dict[str, Any],
 
         body.append(_p(
             f"Veredicto: <b>{a.get('verdict', '—')}</b>. "
-            "Resultados válidos para las condiciones del ensayo. Blanco de "
-            "referencia y trazabilidad según hoja de calibración del patrón.",
+            "Resultados válidos para las condiciones del ensayo. "
+            + ("Patrón: calibrador de vibración portátil con acelerómetro de "
+               "referencia trazable (ver condiciones); corriente medida con "
+               "multímetro/calibrador de lazo trazable. "
+               if stype == "transmitter" else
+               "Blanco de referencia y trazabilidad según hoja de calibración "
+               "del patrón. ")
+            + (f"<i>{lp['remark']}</i>" if lp.get("remark") else ""),
             styles, "WMBody"))
         if i < len(loops):
             body.append(PageBreak())
@@ -370,12 +473,14 @@ def build_calibration_pdf(*, meta: Dict[str, Any],
 # ---------------------------------------------------------------------
 def _type_label(stype: str) -> str:
     return {"proximity": "Proximidad", "accelerometer": "Acelerómetro",
-            "velomitor": "Velomitor"}.get(str(stype).lower(), str(stype) or "—")
+            "velomitor": "Velomitor",
+            "transmitter": "Transmisor 4-20 mA"}.get(str(stype).lower(), str(stype) or "—")
 
 
 def _kind_label(kind: str) -> str:
     return {"linearity": "Linealidad estática", "amplitude": "Linealidad de amplitud",
-            "frequency": "Respuesta en frecuencia"}.get(str(kind).lower(),
+            "frequency": "Respuesta en frecuencia",
+            "transmitter": "Linealidad 4-20 mA"}.get(str(kind).lower(),
                                                          str(kind) or "—")
 
 
@@ -386,6 +491,9 @@ def _key_metric(stype: str, kind: str, a: Dict[str, Any]) -> str:
                 f"DSL {_fmt(a.get('max_dsl_x'), 2)} {xu}")
     if kind == "frequency":
         return f"Δ {_fmt(a.get('max_dev_db'), 2)} dB"
+    if kind == "transmitter":
+        return (f"Err {_fmt(a.get('max_err_ma'), 3)} mA · "
+                f"{_fmt(a.get('max_err_pct_span'), 2)} %span")
     return f"Lin {_fmt(a.get('max_dev_pct_fs'), 2)} %FS"
 
 

@@ -274,12 +274,74 @@ def frequency_png(analysis: Dict[str, Any], *, title: str = "") -> Optional[byte
     return buf.getvalue()
 
 
+def transmitter_png(analysis: Dict[str, Any], *, title: str = "") -> Optional[bytes]:
+    """Transmisor 4-20 mA: característica nivel→mA con recta ideal
+    (4 + 16·v/FS) y banda de tolerancia del fabricante, más panel de error
+    (mA, eje derecho en %span)."""
+    try:
+        plt = _mpl()
+    except Exception:
+        return None
+    x = analysis["x"]; y = analysis["y"]; ideal = analysis["ideal_ma"]
+    err = analysis["err_ma"]; tol = analysis["tol_ma"]
+    fs = analysis["full_scale"]; lu = analysis.get("level_unit", "")
+    z0, sp = analysis["zero_ma"], analysis["span_ma"]
+    ptol = analysis["point_tol_ma"]; ztol = analysis["zero_tol_ma"]
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6.6, 5.6), dpi=170,
+                                   gridspec_kw={"height_ratios": [2, 1.1],
+                                                "hspace": 0.34})
+    xl = [0.0, fs * 1.05]
+    yl = [z0 + sp * v / fs for v in xl]
+    ax1.fill_between(xl, [v - ptol for v in yl], [v + ptol for v in yl],
+                     color="#eafaf0", zorder=0, label=f"tolerancia ±{ptol:g} mA")
+    ax1.plot(xl, yl, "--", color=_CYAN, lw=1.6, label="ideal 4 + 16·v/FS")
+    ax1.plot(x, y, "o", color=_NAVY, ms=5.5, label="medido", zorder=3)
+    for xi, yi, ok in zip(x, y, analysis["point_pass"]):
+        if not ok:
+            ax1.plot([xi], [yi], "o", ms=9, mfc="none", mec=_RED, mew=1.6, zorder=4)
+    ax1.set_xlim(-fs * 0.03, fs * 1.05)
+    ax1.set_ylim(z0 - 1.0, z0 + sp + 1.0)
+    ax1.set_yticks([4, 8, 12, 16, 20])
+    ax1.set_ylabel("Salida [mA]", fontsize=8.5)
+    ax1.set_title("Característica nivel de vibración → corriente de lazo",
+                  fontsize=9, color=_NAVY)
+    ax1.legend(fontsize=7.2, frameon=False, loc="upper left")
+    ax1.tick_params(labelsize=7); ax1.grid(True, alpha=0.3)
+
+    # banda de error: ±ztol en el cero, ±ptol en el resto
+    ax2.axhspan(-ptol, ptol, color="#eafaf0", zorder=0)
+    ax2.axhline(ptol, color=_GREEN, lw=1, ls="--")
+    ax2.axhline(-ptol, color=_GREEN, lw=1, ls="--")
+    ax2.plot([0, 0], [-ztol, ztol], color=_GREEN, lw=3.2, alpha=0.7,
+             solid_capstyle="butt")
+    ax2.axhline(0, color=_MUTE, lw=0.8)
+    ax2.plot(x, err, "s-", color=_AMBER, ms=4, lw=1.4)
+    ax2.set_xlim(-fs * 0.03, fs * 1.05)
+    lim = max(ptol * 1.6, max((abs(e) for e in err), default=0.1) * 1.3)
+    ax2.set_ylim(-lim, lim)
+    ax2.set_xlabel(f"Vibración aplicada [{lu}]", fontsize=8.5)
+    ax2.set_ylabel("Error [mA]", fontsize=8)
+    sec = ax2.secondary_yaxis("right", functions=(lambda m: m / sp * 100.0,
+                                                   lambda p: p * sp / 100.0))
+    sec.set_ylabel("% span", fontsize=8); sec.tick_params(labelsize=7)
+    ax2.tick_params(labelsize=7); ax2.grid(True, alpha=0.3)
+    if title:
+        fig.suptitle(title, fontsize=10, fontweight="bold", color=_NAVY, y=0.99)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", bbox_inches="tight")
+    plt.close(fig)
+    return buf.getvalue()
+
+
 def curve_png(sensor_type: str, analysis: Dict[str, Any], *,
               kind: str = "linearity", title: str = "") -> Optional[bytes]:
     """Dispatcher: elige el gráfico según tipo de sensor / ensayo."""
     st = str(sensor_type).lower()
     if st == "proximity":
         return proximity_png(analysis, title=title)
+    if kind == "transmitter":
+        return transmitter_png(analysis, title=title)
     if kind == "frequency":
         return frequency_png(analysis, title=title)
     return amplitude_png(analysis, title=title)
@@ -287,5 +349,5 @@ def curve_png(sensor_type: str, analysis: Dict[str, Any], *,
 
 __all__ = [
     "linearity_curve_svg", "proximity_png", "amplitude_png", "frequency_png",
-    "curve_png",
+    "transmitter_png", "curve_png",
 ]

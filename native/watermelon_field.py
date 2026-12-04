@@ -21,7 +21,7 @@ import threading
 
 import numpy as np
 
-__version__ = "0.7.10"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
+__version__ = "0.11.39"   # debe coincidir con el tag field-vX.Y.Z del release (auto-update)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -29,21 +29,23 @@ from core.remote_monitoring.agent import AcqAgent
 from core.remote_monitoring.stream_source import (ChannelConfig, StreamConfig,
                                                   SimulatedStreamSource, is_keyphasor_channel)
 
-# --- Paleta instrumento (paridad con la WEB): tema claro ---
-BG = "#eef2f7"       # fondo app (gris azulado claro, como la web)
-PANEL = "#ffffff"    # paneles / plots (blancos)
-PANEL2 = "#e7edf6"   # hover / panel elevado
-LINE = "#d6deea"     # bordes / grid
-INK = "#1f2937"      # texto principal
-MUTE = "#64748b"     # texto secundario
-ACC = "#2fa65a"      # acento VERDE sandía (marca Watermelon de campo)
-NAVY = "#17512f"     # chrome (menú/toolbar/status) = verde cáscara profundo
-BLUE = "#2f6fb0"
-CORN = "#4f8fd0"     # traza primaria (cornflower)
-AMBER = "#e08a1e"    # traza secundaria (ámbar) para fase/espectro
-GREEN = "#2fa36b"    # órbita
-REDL = "#c0392b"     # 1X / peligro
-KPH = "#12467f"      # puntos keyphasor (azul profundo)
+# --- Paleta instrumento CAMPO: tema OSCURO sala-control (paridad con el mockup) ---
+# Nota: pg.setConfigOptions(background=PANEL,...) → todos los plots pyqtgraph
+# toman PANEL como fondo, así que voltear estas constantes oscurece también los plots.
+BG = "#0a1016"       # fondo app (navy casi negro)
+PANEL = "#111f2e"    # paneles / plots
+PANEL2 = "#15273a"   # hover / panel elevado
+LINE = "#1f344a"     # bordes / grid
+INK = "#e8f0f8"      # texto principal (claro)
+MUTE = "#8aa0b6"     # texto secundario
+ACC = "#2f84c4"      # acento azul acero (selección/hover); la marca verde vive en el melón
+NAVY = "#132436"     # chrome (menú/toolbar/status) = navy instrumento
+BLUE = "#2f84c4"
+CORN = "#34c6e8"     # traza primaria (cyan)
+AMBER = "#e6b93f"    # traza secundaria (ámbar) para fase/espectro
+GREEN = "#27c08a"    # órbita / zona OK
+REDL = "#ec4b52"     # 1X / peligro
+KPH = "#4a90d9"      # puntos keyphasor (azul visible sobre oscuro)
 # Colores por TIPO de sensor (idénticos a la web: bolitas de la sección)
 SENSOR_COLORS = {"prox": "#8b5cf6", "vel": "#22b8cf", "accel": "#ef4444", "keyphasor": "#f59e0b"}
 SENSOR_LABELS = {"prox": "Proximity", "vel": "Velocity", "accel": "Accelerometer", "keyphasor": "Keyphasor"}
@@ -78,14 +80,52 @@ def _logo_data_uri() -> str:
     return uri
 
 
+def _yx_sort_key(name: str):
+    """Orden canónico de sondas: por cojinete y dentro de cada cojinete Y antes que X
+    (convención Bently: Y = CH1, X = CH2). Acepta '1YD', '1Y_D', '2YA', '2Y_A'.
+    Sensores sin número de cojinete van al final, en su orden original."""
+    import re as _re
+    m = _re.match(r"\s*(\d+)\s*_?\s*([A-Za-z])", name or "")
+    if not m:
+        return (1, 0, 2, "")
+    ax = m.group(2).upper()
+    return (0, int(m.group(1)), {"Y": 0, "V": 0, "X": 1, "H": 1}.get(ax, 2), (name or "").upper())
+
+
+def real_stream_config(m, cfg, chassis: str):
+    """StreamConfig de una máquina del formulario para el hardware real: chasis +
+    rango de voltaje por canal (en DC el bias de la sonda suma al rango; ±5 V
+    saturaría el gap ~-9.5 V; el driver coacciona al rango válido del módulo)."""
+    cfg.chassis_name = chassis or "cDAQ1"
+    for ch, s in zip(cfg.channels, m.sensors):
+        if (ch.coupling or "").upper() == "DC":
+            bias = abs(float(getattr(s, "gap", 0.0) or 0.0))
+            floor = 16.0 if getattr(s, "kind", "") in ("prox", "keyphasor") else 5.0
+            ch.voltage_range = max(floor, bias * 1.5 + 2.0)
+    return cfg
+
+
+def _cb_last() -> int:
+    """Último paso de la configuración (Summary) — definido en config_bridge.STEPS."""
+    from core.remote_monitoring.config_bridge import LAST_STEP
+    return LAST_STEP
+
+
 def build_agent(args) -> AcqAgent:
+    from core.remote_monitoring.ni_stream_source import NIStreamSource
     # Máquina simulada editable (archivo JSON de la biblioteca) — v0.4
     if getattr(args, "machine_file", ""):
-        from core.remote_monitoring.sim_machine import SimMachine
+        from core.remote_monitoring.sim_machine import SimMachine, live_instance_id
         m = SimMachine.load(args.machine_file)
+        _iid = live_instance_id(m)         # mismo id que Live (no el nombre tal cual)
         args.fs = m.fs                     # la máquina manda el muestreo
         args.machine = m.name
-        return AcqAgent(SimulatedStreamSource(m.to_stream_config()), instance_id=m.name)
+        cfg = m.to_stream_config()
+        if args.sim:                       # solo si la app se abrió en modo prueba (--sim)
+            return AcqAgent(SimulatedStreamSource(cfg), instance_id=_iid)
+        # HARDWARE REAL (regla: nunca simular en silencio). Antes "Apply & measure" y
+        # abrir una máquina guardada rearmaban SIEMPRE una fuente simulada.
+        return AcqAgent(NIStreamSource(real_stream_config(m, cfg, args.chassis)), instance_id=_iid)
 
     # Banco de pruebas: escenario sim con nombre (proximidad/accel/velocidad/faults)
     if getattr(args, "scenario", ""):
@@ -113,7 +153,6 @@ def build_agent(args) -> AcqAgent:
     if args.sim or getattr(args, "defect", ""):
         source = SimulatedStreamSource(cfg)
     else:
-        from core.remote_monitoring.ni_stream_source import NIStreamSource
         source = NIStreamSource(cfg)
     return AcqAgent(source, instance_id=args.machine)
 
@@ -238,25 +277,25 @@ def _stylesheet(scale: float = 1.0) -> str:
     return f"""
     QMainWindow, QDialog {{ background: {BG}; }}
     QWidget {{ background: {BG}; color: {INK};
-        font-family: 'Segoe UI', 'Inter', Arial, sans-serif; font-size: {f}px; }}
+        font-family: 'IBM Plex Sans', 'Segoe UI', 'Inter', Arial, sans-serif; font-size: {f}px; }}
     QLabel {{ background: transparent; color: {INK}; }}
     QMenuBar {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-        stop:0 #1f7a43, stop:1 #14532d); color: #eafff2; padding: 3px 8px; font-weight: 700; }}
-    QMenuBar::item {{ padding: 6px 14px; background: transparent; color: #eafff2; border-radius: 7px; }}
-    QMenuBar::item:selected {{ background: rgba(255,255,255,0.18); color: #ffffff; }}
-    QMenuBar::item:pressed {{ background: rgba(0,0,0,0.22); color: #ffffff; }}
-    QMenu {{ background: #ffffff; border: 1px solid #cbd7e6; border-radius: 12px;
+        stop:0 #16293d, stop:1 #0e1a28); color: #cfe0f0; padding: 3px 8px; font-weight: 700; }}
+    QMenuBar::item {{ padding: 6px 14px; background: transparent; color: #cfe0f0; border-radius: 7px; }}
+    QMenuBar::item:selected {{ background: rgba(255,255,255,0.12); color: #ffffff; }}
+    QMenuBar::item:pressed {{ background: rgba(0,0,0,0.30); color: #ffffff; }}
+    QMenu {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 12px;
         color: {INK}; padding: 7px; }}
     QMenu::item {{ padding: 9px 24px 9px 18px; border-radius: 8px; margin: 1px 3px;
-        font-weight: 600; color: #1e293b; }}
+        font-weight: 600; color: {INK}; }}
     QMenu::item:selected {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 #10b981, stop:1 #16a34a); color: #ffffff; }}
-    QMenu::item:disabled {{ color: #9aa7bd; }}
-    QMenu::separator {{ height: 1px; background: #e4ebf3; margin: 7px 12px; }}
+        stop:0 #2f84c4, stop:1 #1c5a8a); color: #ffffff; }}
+    QMenu::item:disabled {{ color: {MUTE}; }}
+    QMenu::separator {{ height: 1px; background: {LINE}; margin: 7px 12px; }}
     QMenu::icon {{ padding-left: 8px; }}
     QToolBar {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-        stop:0 #1f7a43, stop:1 #14532d); spacing: 7px; padding: 8px 12px;
-        border-bottom: 1px solid #0f3d22; }}
+        stop:0 #16293d, stop:1 #0e1a28); spacing: 7px; padding: 8px 12px;
+        border-bottom: 1px solid {LINE}; }}
     QToolBar::separator {{ background: rgba(255,255,255,0.18); width: 1px; margin: 5px 7px; }}
     /* Cada acción como CHIP visible (estilo estación de análisis) — el nombre
        nunca se pierde sobre el fondo oscuro. */
@@ -305,13 +344,13 @@ def _stylesheet(scale: float = 1.0) -> str:
     QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background: {ACC}; }}
     QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ width: 9px; height: 9px; }}
     QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ width: 9px; height: 9px; }}
-    QTableWidget {{ background: {PANEL}; color: {INK}; gridline-color: #eef2f8;
+    QTableWidget {{ background: {PANEL}; color: {INK}; gridline-color: {LINE};
         border: 1px solid {LINE}; border-radius: 10px;
-        alternate-background-color: #f6f9fd; }}
+        alternate-background-color: {PANEL2}; }}
     QTableWidget::item {{ padding: 6px 8px; }}
-    QTableWidget::item:selected {{ background: #dbe8f7; color: {INK}; }}
-    QHeaderView::section {{ background: {NAVY}; color: #bfe8cf; padding: 9px 8px;
-        border: none; border-right: 1px solid #1c5e38; font-weight: 700; font-size: {fh}px;
+    QTableWidget::item:selected {{ background: {PANEL2}; color: {INK}; }}
+    QHeaderView::section {{ background: {NAVY}; color: #9db6cd; padding: 9px 8px;
+        border: none; border-right: 1px solid {LINE}; font-weight: 700; font-size: {fh}px;
         text-transform: uppercase; letter-spacing: .04em; }}
     QHeaderView::section:first {{ border-top-left-radius: 9px; }}
     QHeaderView::section:last {{ border-top-right-radius: 9px; border-right: none; }}
@@ -365,6 +404,28 @@ def main() -> int:
     app = QtWidgets.QApplication(sys.argv)
     QtCore.QLocale.setDefault(QtCore.QLocale(QtCore.QLocale.C))   # punto decimal SIEMPRE
 
+    # --- Cargar IBM Plex (misma fuente que la piel Live) para que TODO el Qt
+    #     (Análisis, Config, menú, tablas) tenga el mismo "ambiente" que Live. ---
+    try:
+        from PySide6.QtGui import QFontDatabase
+        _fdir = _asset_path("assets/fonts")
+        for _fn in ("IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-SemiBold.ttf",
+                    "IBMPlexSans-Bold.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexMono-Medium.ttf",
+                    "IBMPlexMono-SemiBold.ttf"):
+            _fp = os.path.join(_fdir, _fn)
+            if os.path.exists(_fp):
+                QFontDatabase.addApplicationFont(_fp)
+        if "IBM Plex Sans" in QFontDatabase.families():
+            _af = QtGui.QFont("IBM Plex Sans", 10)
+            _af.setHintingPreference(QtGui.QFont.PreferFullHinting)
+            app.setFont(_af)
+            try:
+                pg.setConfigOption("foreground", MUTE)   # ejes de los plots legibles
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
     # --- Gate de licencia (modelo PAQUETE: una activación cubre todos los módulos de
     # campo, incluido este). FAIL-CLOSED en producción; WM_LICENSING=0 lo salta (dev). ---
     import traceback as _tb
@@ -414,9 +475,125 @@ def main() -> int:
 
     pending = {"path": (args.machine_file or None)}
 
+    # Diagnóstico de campo: qué decide la app al Medir (rearma o no, y por qué). Se
+    # guarda en Documents/Watermelon Rotordynamics/diagnostico.log y se sube a la nube
+    # (bucket transients/diagnostics/) para revisarlo sin estar en el sitio.
+    def _diag(msg):
+        try:
+            import time as _td
+            from core.remote_monitoring.sim_machine import wm_data_root
+            with open(os.path.join(wm_data_root(), "diagnostico.log"), "a", encoding="utf-8") as _f:
+                _f.write(f"{_td.strftime('%Y-%m-%d %H:%M:%S')} v{__version__} {msg}\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _diag_upload():
+        def _w():
+            try:
+                import socket, time as _td
+                from core.remote_monitoring.sim_machine import wm_data_root
+                from core.remote_monitoring.recorder import _sb_client, _BUCKET
+                p = os.path.join(wm_data_root(), "diagnostico.log")
+                c = _sb_client()
+                if c is None or not os.path.isfile(p):
+                    return
+                raw = open(p, "rb").read()[-200_000:]
+                host = "".join(ch if ch.isalnum() else "_" for ch in socket.gethostname())[:40]
+                key = f"diagnostics/{host}/diagnostico.log"
+                st_ = c.storage.from_(_BUCKET)
+                try:
+                    st_.upload(key, raw, {"upsert": "true", "content-type": "text/plain"})
+                except Exception:  # noqa: BLE001
+                    st_.update(key, raw)
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=_w, daemon=True).start()
+
+    # Última máquina MEDIDA: la app arranca ya armada con ella (y su configuración
+    # cargada). Así «Load + Medir» de la misma máquina no rearma la ventana — antes
+    # arrancaba con una máquina genérica y el primer Medir siempre la rearmaba entera.
+    def _last_paths():
+        from core.remote_monitoring.sim_machine import wm_data_root
+        d = os.path.join(wm_data_root(), "Configuraciones")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "_ultima_medida.json"), os.path.join(d, "_ultima_medida_config.json")
+
+    def _remember_last(machine_path, carry):
+        import json as _js, shutil as _sh
+        try:
+            mp, cp = _last_paths()
+            if machine_path and os.path.isfile(machine_path) and \
+                    os.path.abspath(machine_path) != os.path.abspath(mp):
+                _sh.copyfile(machine_path, mp)
+            if carry and carry.get("setup"):
+                with open(cp, "w", encoding="utf-8") as _f:
+                    _js.dump(carry, _f)
+            return mp if os.path.isfile(mp) else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    if not pending["path"] and not getattr(args, "scenario", "") and not os.environ.get("WM_NO_LAST"):
+        try:
+            import json as _js0
+            _mp, _cp = _last_paths()
+            if os.path.isfile(_mp):
+                pending["path"] = _mp
+                if os.path.isfile(_cp):
+                    pending["cfg"] = _js0.load(open(_cp, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _reset_window(w):
+        """Vacía una ventana ya construida para armar adentro la máquina nueva: detiene
+        adquisición y timers y borra barra/menú/acciones/contenido. Mientras se arma lo
+        nuevo no se procesan eventos → la pantalla conserva la imagen anterior (sin
+        parpadeo, sin cerrar la ventana)."""
+        for _st in (getattr(w, "_timer", None), getattr(w, "_agent", None),
+                    getattr(w, "_auto_timer", None), getattr(w, "_lm_timer", None)):
+            try:
+                _st.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        for t in w.findChildren(QtCore.QTimer):
+            try:
+                t.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        _kill = (QtCore.QTimer, QtGui.QAction, QtGui.QShortcut, QtWidgets.QToolBar,
+                 QtWidgets.QDockWidget, QtWidgets.QDialog)
+        for ch in list(w.children()):
+            try:
+                if isinstance(ch, QtWidgets.QLayout) or isinstance(ch, QtCore.QThread):
+                    continue
+                py_obj = not type(ch).__module__.startswith("PySide6")
+                if isinstance(ch, QtWidgets.QToolBar):
+                    w.removeToolBar(ch)
+                elif isinstance(ch, QtWidgets.QDockWidget):
+                    w.removeDockWidget(ch)
+                elif isinstance(ch, QtGui.QAction):
+                    w.removeAction(ch)
+                if isinstance(ch, _kill) or py_obj:
+                    ch.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            c = w.takeCentralWidget()
+            if c is not None:
+                c.deleteLater()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            w.setMenuBar(QtWidgets.QMenuBar())      # Qt borra la anterior
+            w.setStatusBar(QtWidgets.QStatusBar())
+        except Exception:  # noqa: BLE001
+            pass
+
     def _build_window():
         agent = build_agent(args)
-        vib = [(i, c) for i, c in enumerate(agent.channels) if not is_keyphasor_channel(c)]
+        # Orden de DISPLAY Y antes que X por cojinete (la adquisición conserva su orden
+        # físico de canales; cada par lleva su índice real i → los datos no se mezclan).
+        vib = sorted([(i, c) for i, c in enumerate(agent.channels) if not is_keyphasor_channel(c)],
+                     key=lambda ic: (_yx_sort_key(ic[1].name), ic[0]))
         from core.remote_monitoring.recorder import TransientRecorder, upload_recording
         from core.remote_monitoring.transient import TransientCapture, TransientConfig
         from core.remote_monitoring import analysis as diag
@@ -429,7 +606,14 @@ def main() -> int:
         LABEL_TO_MODE = {v: k for k, v in MODE_LABELS.items()}
         _mode_labels = [MODE_LABELS.get(m, m) for m in MODES]
         tc = TransientCapture(TransientConfig(fmax_hz=min(2000.0, args.fs / 2.5)))
-        win = QtWidgets.QMainWindow()
+        # Medir / abrir sesión con OTRA máquina: se REUSA la misma ventana del sistema y
+        # solo se cambia su contenido (antes se cerraba una ventana y se abría otra → en
+        # la maleta se veía como si el programa se reiniciara).
+        win = pending.pop("reuse_win", None)
+        if win is not None:
+            _reset_window(win)
+        else:
+            win = QtWidgets.QMainWindow()
         win.setWindowTitle(f"Watermelon Rotordynamics  ·  v{__version__}")
         win.resize(1360, 860)
         rec_state = {"rec": None}
@@ -439,11 +623,11 @@ def main() -> int:
         m_file = mb.addMenu("&File")
         m_view = mb.addMenu("&View")
         m_help = mb.addMenu("&Help")
-        act_start = QtGui.QAction("Start", win)
-        act_stop = QtGui.QAction("Stop", win); act_stop.setEnabled(False)
-        act_save = QtGui.QAction("Save data", win)
-        act_sync = QtGui.QAction("Upload to cloud", win)
-        act_clear = QtGui.QAction("Delete data", win)
+        act_start = QtGui.QAction("Iniciar", win); act_start.setToolTip("Iniciar adquisición")
+        act_stop = QtGui.QAction("Detener", win); act_stop.setEnabled(False); act_stop.setToolTip("Detener adquisición")
+        act_save = QtGui.QAction("Guardar", win); act_save.setToolTip("Guardar captura (onda cruda + config) al disco")
+        act_sync = QtGui.QAction("Subir", win); act_sync.setToolTip("Subir capturas pendientes a la nube")
+        act_clear = QtGui.QAction("Borrar", win); act_clear.setToolTip("Borrar la captura actual")
         act_export = QtGui.QAction("Export configuration to file…", win)
         act_import = QtGui.QAction("Import configuration from file…", win)
         act_opendata = QtGui.QAction("Open saved session…  (reprocess)", win)
@@ -457,6 +641,45 @@ def main() -> int:
         m_file.addAction(act_folder)
         m_file.addAction(act_unlock)
         m_file.addSeparator(); m_file.addAction(act_quit)
+
+        def _show_rebuild_cover(title, sub):
+            """Pantalla de carga que TAPA la ventana mientras main() la rearma con la
+            máquina nueva. Sin ella se veía la ventana cerrarse y otra abrirse (parecía
+            que el programa se caía). Queda encima hasta que la nueva termina de pintar."""
+            try:
+                cov = QtWidgets.QWidget(None, QtCore.Qt.SplashScreen | QtCore.Qt.FramelessWindowHint
+                                        | QtCore.Qt.WindowStaysOnTopHint)
+                cov.setObjectName("wmCover")
+                cov.setStyleSheet("#wmCover{background:#0f1c2b;}"
+                                  "QLabel{color:#eaf1fb;background:transparent;}")
+                lay = QtWidgets.QVBoxLayout(cov)
+                lay.addStretch(1)
+                for txt, css in (("WATERMELON ROTORDYNAMICS",
+                                  "color:#7f9bb8;font-size:11px;font-weight:700;letter-spacing:3px;"),
+                                 (title, "font-size:22px;font-weight:700;margin-top:10px;"),
+                                 (sub, "color:#9db6cd;font-size:13px;margin-top:6px;")):
+                    lb = QtWidgets.QLabel(txt); lb.setAlignment(QtCore.Qt.AlignCenter)
+                    lb.setStyleSheet(css); lay.addWidget(lb)
+                bar = QtWidgets.QProgressBar(); bar.setRange(0, 0); bar.setTextVisible(False)
+                bar.setFixedSize(260, 4)
+                bar.setStyleSheet("QProgressBar{background:#1d3147;border:none;border-radius:2px;}"
+                                  "QProgressBar::chunk{background:#3b82c4;border-radius:2px;}")
+                row = QtWidgets.QHBoxLayout(); row.addStretch(1); row.addWidget(bar); row.addStretch(1)
+                lay.addSpacing(18); lay.addLayout(row)
+                lay.addStretch(1)
+                cov.setStyleSheet("#wmCover{background:#0f1c2b;border:1px solid #2b4866;"
+                                  "border-radius:12px;}QLabel{color:#eaf1fb;background:transparent;}")
+                cov.resize(460, 190)
+                _g = win.frameGeometry()
+                cov.move(_g.center() - cov.rect().center())
+                cov.show(); cov.raise_()
+                for _ in range(3):
+                    app.processEvents()
+                pending["splash"] = cov
+                if os.environ.get("WM_DEV_COVER_SNAP"):
+                    cov.grab().save(os.environ["WM_DEV_COVER_SNAP"]); print("DEV_COVER saved")
+            except Exception as _ce:  # noqa: BLE001
+                print("rebuild cover failed:", _ce)
 
         def _open_saved_session(*_):
             """Abre una grabación CUALQUIERA (precarga todo): reconstruye la máquina desde
@@ -475,6 +698,11 @@ def main() -> int:
                 QtWidgets.QMessageBox.warning(win, "Abrir sesión",
                     "Esa carpeta no es un run. Entrá a Capturas/<equipo>/<run>/ (debe tener manifest.json).")
                 return
+            try:
+                from core.remote_monitoring.recorder import fix_manifest_fs as _fixfs
+                _fixfs(rec_dir)                     # runs viejos: fs pedida → fs REAL del DAQ
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 man = _json.load(open(mp))
             except Exception as e:  # noqa: BLE001
@@ -527,6 +755,7 @@ def main() -> int:
                            fs=fsR, sensors=sensors)
             path = os.path.join(_tmp.gettempdir(), "wm_replay_machine.json"); m.save(path)
             pending["path"] = path; pending["replay"] = rec_dir      # main rearma + auto-reproduce
+            _show_rebuild_cover("Abriendo la sesión…", "Cargando la grabación en modo revisión")
             app.quit()
         act_opendata.triggered.connect(_open_saved_session)
 
@@ -632,8 +861,8 @@ def main() -> int:
                     chassis = [d for d in devs if _slot_of(d.get("name", "")) == 0]
                     ch_txt = ", ".join(f"{d.get('name','')} ({_wm_label(d.get('product_type',''))})"
                                        for d in chassis) or "—"
-                    hdr.setText("<b style='color:#166534;font-size:14px'>● Hardware Watermelon detectado</b>"
-                                f"<div style='color:#334155;margin-top:4px'>Chasis: {html.escape(ch_txt)} "
+                    hdr.setText("<b style='color:#34d399;font-size:14px'>● Hardware Watermelon detectado</b>"
+                                f"<div style='color:#9db6cd;margin-top:4px'>Chasis: {html.escape(ch_txt)} "
                                 f"· {len(mods)} módulo(s) · {len(devs)} dispositivo(s)</div>")
                     show = mods if mods else devs   # si no hay 'Mod' en el nombre, muestra TODO
                     nine = None
@@ -649,11 +878,11 @@ def main() -> int:
                             it = QtWidgets.QTableWidgetItem(str(v))
                             if is9229:
                                 it.setBackground(QtGui.QColor("#dcfce7"))
-                                it.setForeground(QtGui.QColor("#065f46"))
+                                it.setForeground(QtGui.QColor("#34d399"))
                             tbl.setItem(r, c, it)
                     if nine:
                         s, nm = nine; b0 = (s - 1) * 4 + 1
-                        note.setText(f"<b style='color:#065f46'>✓ Módulo de proximidad DC (Watermelon) en "
+                        note.setText(f"<b style='color:#34d399'>✓ Módulo de proximidad DC (Watermelon) en "
                                      f"slot {s}</b> → BNC {b0}–{s*4}.<br>Keyphasor + 2 radiales: "
                                      f"<b>KPH=BNC {b0}, 1Y=BNC {b0+1}, 1X=BNC {b0+2}</b>.")
                     else:
@@ -668,7 +897,7 @@ def main() -> int:
             _refresh()
             dlg.exec()
 
-        act_hw = QtGui.QAction("Detect hardware…", win)
+        act_hw = QtGui.QAction("Detectar HW", win); act_hw.setToolTip("Detectar el rack/hardware Watermelon")
         act_hw.triggered.connect(_show_hw_dialog)
         m_view.addSeparator(); m_view.addAction(act_hw)
 
@@ -683,15 +912,30 @@ def main() -> int:
         tb.addAction(act_sync); tb.addAction(act_clear)
         _sep_tb.append(tb.addSeparator())
         lbl_modo = QtWidgets.QLabel(" Mode: "); lbl_modo.setStyleSheet("color:white;")
-        tb.addWidget(lbl_modo)
-        cb_run = QtWidgets.QComboBox(); cb_run.addItems(_mode_labels); tb.addWidget(cb_run)
+        a_lbl_modo = tb.addWidget(lbl_modo)
+        cb_run = QtWidgets.QComboBox(); cb_run.addItems(_mode_labels); a_cb_run = tb.addWidget(cb_run)
         _sep_tb.append(tb.addSeparator())
         _lbl_dest = QtWidgets.QLabel(" Destino: "); _lbl_dest.setStyleSheet("color:white;")
-        tb.addWidget(_lbl_dest)
-        cb_dest = QtWidgets.QComboBox(); cb_dest.addItems(["Captura local", "Monitoreo en línea"])
-        cb_dest.setToolTip("Captura local: graba en el disco del PC (subes después).\n"
-                           "Monitoreo en línea: envía lecturas en vivo a Watermelon System.")
-        tb.addWidget(cb_dest)
+        a_lbl_dest = tb.addWidget(_lbl_dest)
+        cb_dest = QtWidgets.QComboBox()
+        cb_dest.addItems(["Puntual · captura local", "En línea · monitoreo continuo"])
+        cb_dest.setToolTip("Puntual (por oportunidad): conectás el equipo un rato, grabás la\n"
+                           "sesión al disco y la subís después. Sin alarmas 24/7.\n"
+                           "En línea (continuo): equipo fijo, publica lecturas en vivo a\n"
+                           "Watermelon System con alarmas y heartbeat.")
+        a_cb_dest = tb.addWidget(cb_dest)
+        # Badge del tipo de sesión (Puntual / En línea), visible siempre
+        lbl_sess = QtWidgets.QLabel()
+
+        def _upd_sess_badge(_i=None):
+            _on = cb_dest.currentIndex() == 1
+            lbl_sess.setText("  ● EN LÍNEA  " if _on else "  ● PUNTUAL  ")
+            lbl_sess.setStyleSheet(
+                "color:#07121c;border-radius:999px;font-weight:800;font-size:11px;"
+                "background:%s;" % ("#27c08a" if _on else "#e6b93f"))
+        cb_dest.currentIndexChanged.connect(_upd_sess_badge)
+        _upd_sess_badge()
+        a_lbl_sess = tb.addWidget(lbl_sess)
         _sep_tb.append(tb.addSeparator())
         act_slowroll = QtGui.QAction("Set slow-roll", win)
         act_slowroll.setToolTip("Captura el vector 1X/2X de RUNOUT a la velocidad ACTUAL (en vivo).\n"
@@ -707,14 +951,119 @@ def main() -> int:
                                                            QtWidgets.QSizePolicy.Preferred)
         spacer.setStyleSheet("background:transparent;")   # sin esto se ve un recuadro blanco feo
         tb.addWidget(spacer)
-        # Derecha = la CARA del software: marca + versión (no el nombre de máquina).
+        # Derecha del MISMO toolbar (fusionado, SIN banda de marca aparte): nombre de
+        # máquina en vivo + estado (HW real / sesión) + marca y versión. Así se elimina
+        # la banda duplicada de arriba.
+        _GENERIC_MACHINE = {"Rotor_Kit_Field", "Rotor_Kit", "Machine", "Rotor Kit", ""}
+        _mach = QtWidgets.QLabel("·  nueva máquina")      # se actualiza en vivo con el nombre
+        _mach.setStyleSheet("color:#9db6cd; font-family:'IBM Plex Mono',monospace; font-size:12px;")
+        a_mach = tb.addWidget(_mach)
+        tb.addSeparator()
+        hdr_mode = QtWidgets.QLabel()                     # HARDWARE REAL / SIN HW (texto se setea abajo)
+        tb.addWidget(hdr_mode)
+        hdr_status = QtWidgets.QLabel("● Standby")
+        hdr_status.setStyleSheet(
+            "color:#9db6cd; background:#15273a; border:1px solid #27425e;"
+            "border-radius:999px; padding:4px 12px; font-weight:700; font-size:11px;")
+        tb.addWidget(hdr_status)
+        tb.addSeparator()
         lbl_machine = QtWidgets.QLabel(
             "<span style='color:#eafff2;font-weight:800;letter-spacing:1px;'>WATERMELON</span>"
             "<span style='color:#86efac;font-weight:800;letter-spacing:1px;'>&nbsp;ROTORDYNAMICS</span>"
-            f"<span style='color:#bfe8cf;font-weight:600;'>&nbsp;&nbsp;v{__version__}&nbsp;</span>")
+            f"<span style='color:#9db6cd;font-weight:600;'>&nbsp;&nbsp;v{__version__}&nbsp;</span>")
         lbl_machine.setTextFormat(QtCore.Qt.RichText)
         lbl_machine.setStyleSheet("font-size:13px;")
         tb.addWidget(lbl_machine)
+
+        # Auto-ajuste de la barra a la pantalla (maleta con pantalla chica / escala
+        # 125-150 %): nada se esconde detrás de la flecha ». Primero se compactan los
+        # selectores; si aún no cabe, sale el nombre de máquina (ya está en Machine)
+        # y la marca queda solo con la versión.
+        for _cb in (cb_run, cb_dest):
+            _cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            _cb.setMinimumContentsLength(16)
+        _brand_full = lbl_machine.text()
+        _brand_short = (f"<span style='color:#9db6cd;font-weight:600;'>v{__version__}&nbsp;</span>")
+
+        # Estado PROPIO de visibilidad: el QToolBar esconde por su cuenta lo que no
+        # cabe (flecha »), así que isHidden() no sirve para medir.
+        _tbs = {"data": False, "mach": True, "labels": True, "badge": True}
+
+        def _tb_need() -> int:
+            """Ancho que pide la barra con lo que DEBE verse ahora."""
+            def w(x):
+                return x.sizeHint().width() + 8
+            btn = lambda a: w(tb.widgetForAction(a))            # noqa: E731
+            need = btn(act_hw) + 16
+            if _tbs["data"]:
+                need += sum(btn(a) for a in (act_start, act_stop, act_save, act_sync, act_clear))
+                need += 16 * 3 + min(w(cb_run), cb_run.maximumWidth() + 8) \
+                    + min(w(cb_dest), cb_dest.maximumWidth() + 8) + 16
+                need += sum(w(x) for x in (lbl_modo, _lbl_dest)) if _tbs["labels"] else 0
+            if _tbs["badge"]:
+                need += w(lbl_sess)
+            need += 16 + (w(_mach) + 16 if _tbs["mach"] else 0)
+            need += w(hdr_mode) + w(hdr_status) + 16 + w(lbl_machine)
+            return need
+
+        def _fit_toolbar():
+            try:
+                avail = win.width() - 40
+                _tbs.update(mach=True, labels=True, badge=True)
+                lbl_machine.setText(_brand_full)
+                for _cb in (cb_run, cb_dest):
+                    _cb.setMinimumContentsLength(16); _cb.setMaximumWidth(16777215)
+                tb.setStyleSheet("")
+                for step in ("combos", "machine", "labels", "badge", "tight", "brand"):
+                    if os.environ.get("WM_DEV_SIZES"):
+                        print("DEV_TB", step, _tb_need(), avail)
+                    if _tb_need() <= avail:
+                        break
+                    if step == "combos":
+                        cb_run.setMinimumContentsLength(8); cb_dest.setMinimumContentsLength(15)
+                        for _cb in (cb_run, cb_dest):
+                            _cb.setMaximumWidth(200)
+                    elif step == "tight":
+                        tb.setStyleSheet("QToolButton { padding: 4px 8px; margin: 0 1px; }"
+                                         "QToolBar::separator { margin: 5px 3px; }")
+                    elif step == "machine":
+                        _tbs["mach"] = False             # el nombre ya está en Machine
+                    elif step == "labels":
+                        _tbs["labels"] = False
+                    elif step == "badge":
+                        _tbs["badge"] = False            # el selector Destino ya lo dice
+                    else:
+                        lbl_machine.setText(_brand_short)
+                # En un QToolBar se oculta con la ACCIÓN del widget, no con el widget.
+                a_mach.setVisible(_tbs["mach"])
+                a_lbl_sess.setVisible(_tbs["badge"])
+                for _x in (a_lbl_modo, a_lbl_dest):
+                    _x.setVisible(_tbs["data"] and _tbs["labels"])
+                tb.layout().invalidate()
+            except Exception:  # noqa: BLE001
+                pass
+
+        class _ResizeWatch(QtCore.QObject):
+            def eventFilter(self, _o, ev):      # noqa: N802 (API Qt)
+                if ev.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
+                    QtCore.QTimer.singleShot(0, _fit_toolbar)
+                return False
+        win._tb_watch = _ResizeWatch(win)
+        win.installEventFilter(win._tb_watch)
+        # Flecha » de desborde con ícono PROPIO: el ícono del sistema en macOS
+        # (QAppleIconEngine / SF Symbols) tumba la app al pintarse.
+        try:
+            _ext = tb.findChild(QtWidgets.QToolButton, "qt_toolbar_ext_button")
+            if _ext is not None:
+                _pm = QtGui.QPixmap(14, 14); _pm.fill(QtCore.Qt.transparent)
+                _pp = QtGui.QPainter(_pm); _pp.setRenderHint(QtGui.QPainter.Antialiasing)
+                _pp.setPen(QtGui.QPen(QtGui.QColor("#9db6cd"), 1.6))
+                for _x0 in (3, 7):
+                    _pp.drawLine(_x0, 3, _x0 + 4, 7); _pp.drawLine(_x0 + 4, 7, _x0, 11)
+                _pp.end()
+                _ext.setIcon(QtGui.QIcon(_pm))
+        except Exception:  # noqa: BLE001
+            pass
 
         # Toolbar contextual (opción a): acciones de DATOS (Start/Stop/Save/Upload/Delete)
         # + ajustes de adquisición (Mode/Destino) + sus separadores sólo se ven FUERA de
@@ -723,37 +1072,18 @@ def main() -> int:
         def _reveal_data_actions(on: bool):
             for _a in (act_start, act_stop, act_save, act_sync, act_clear, *_sep_tb):
                 _a.setVisible(bool(on))
-            for _wd in (lbl_modo, cb_run, _lbl_dest, cb_dest):
-                _wd.setVisible(bool(on))
+            for _wa in (a_lbl_modo, a_cb_run, a_lbl_dest, a_cb_dest):
+                _wa.setVisible(bool(on))
+            _tbs["data"] = bool(on)
+            QtCore.QTimer.singleShot(0, _fit_toolbar)
         _reveal_data_actions(False)
 
         # ---------------- Pestañas ----------------
         tabs = QtWidgets.QTabWidget()
+        live_skin = None   # piel HTML embebida (tab "Live"); se crea abajo si QtWebEngine está
 
-        # --- Banda de marca (chrome industrial · familia Torsional/Modal/Balanceo) ---
-        _hdr = QtWidgets.QFrame(); _hdr.setObjectName("wmBrandBar")
-        _hdr.setStyleSheet(
-            "QFrame#wmBrandBar{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-            "stop:0 #14532d, stop:0.6 #1f7a43, stop:1 #166534);"
-            "border-bottom:2px solid #e23b55;}")   # franja roja = rebanada de sandía
-        _hb = QtWidgets.QHBoxLayout(_hdr); _hb.setContentsMargins(16, 8, 14, 8); _hb.setSpacing(12)
-        _brand = QtWidgets.QLabel(
-            "<span style='color:#eafff2;font-weight:800;letter-spacing:2px;'>WATERMELON</span>"
-            "<span style='color:#86efac;font-weight:800;letter-spacing:2px;'>&nbsp;ROTORDYNAMICS</span>")
-        _brand.setTextFormat(QtCore.Qt.RichText)
-        _brand.setStyleSheet("font-size:15px;")
-        _hb.addWidget(_brand)
-        _mach = QtWidgets.QLabel("·  nueva máquina")   # se actualiza en vivo con el nombre
-        _mach.setStyleSheet("color:#bfe8cf; font-family:'Consolas',monospace; font-size:12px;")
-        _GENERIC_MACHINE = {"Rotor_Kit_Field", "Rotor_Kit", "Machine", "Rotor Kit", ""}
-        _hb.addWidget(_mach)
-        _hb.addStretch(1)
-        hdr_status = QtWidgets.QLabel("● Standby")
-        hdr_status.setStyleSheet(
-            "color:#bfe8cf; background:#14402a; border:1px solid #1c5e38;"
-            "border-radius:999px; padding:4px 12px; font-weight:700; font-size:11px;")
-        _hb.addWidget(hdr_status)
-
+        # (La banda de marca aparte se eliminó: marca + nombre de máquina + estado
+        #  ahora viven en el toolbar de arriba → una banda apilada menos.)
         _wrap = QtWidgets.QWidget()
         _wv = QtWidgets.QVBoxLayout(_wrap); _wv.setContentsMargins(0, 0, 0, 0); _wv.setSpacing(0)
         # --- Stepper de flujo (Fase 1: primero configurar+validar, luego tomar datos) ---
@@ -762,8 +1092,8 @@ def main() -> int:
         _flow.setStyleSheet("QFrame#wmFlow{background:#0c1830;border-bottom:1px solid #23345c;}")
         _fl = QtWidgets.QHBoxLayout(_flow); _fl.setContentsMargins(16, 5, 16, 5); _fl.setSpacing(6)
         _step_lbls = {}
-        _STEP_OFF = ("color:#5f77a3;font:600 11px 'Segoe UI';padding:2px 9px;border-radius:6px;")
-        _STEP_ON = ("color:#08243a;background:#1AAEE5;font:800 11px 'Segoe UI';"
+        _STEP_OFF = ("color:#5f77a3;font:600 11px 'IBM Plex Sans';padding:2px 9px;border-radius:6px;")
+        _STEP_ON = ("color:#08243a;background:#1AAEE5;font:800 11px 'IBM Plex Sans';"
                     "padding:2px 9px;border-radius:6px;")
         for _si, _s in enumerate(["Configurar", "Validar", "Listo", "Adquirir", "Guardar"]):
             if _si > 0:
@@ -778,7 +1108,9 @@ def main() -> int:
                 _sl.setStyleSheet(_STEP_ON if _s == active else _STEP_OFF)
         _set_step("Configurar")
 
-        _wv.addWidget(_hdr); _wv.addWidget(_flow); _wv.addWidget(tabs, 1)
+        # El stepper (_flow) ya NO va como banda global: se mueve DENTRO del tab Config
+        # (abajo, cfg_ol.insertWidget) → menos bandas apiladas arriba.
+        _wv.addWidget(tabs, 1)
         win.setCentralWidget(_wrap)
         act_start.setEnabled(False)          # bloqueado hasta validar (Fase 1)
         act_start.setToolTip("Valida la configuración (pestaña Validation) antes de iniciar.")
@@ -786,7 +1118,7 @@ def main() -> int:
         # --- Barra de estado enriquecida (System1: rec · fs · Fmax · alarma · norma · versión) ---
         def _sbcell(txt="—", color="#9fb4d8", bold=False):
             _l = QtWidgets.QLabel(txt)
-            _l.setStyleSheet("color:%s;padding:2px 10px;font-family:'Consolas',monospace;"
+            _l.setStyleSheet("color:%s;padding:2px 10px;font-family:'IBM Plex Mono',monospace;"
                              "font-size:11px;font-weight:%s;" % (color, "700" if bold else "600"))
             return _l
         sb_rec = _sbcell("Rec idle"); sb_fs = _sbcell("fs —"); sb_fmax = _sbcell("Fmax —")
@@ -830,17 +1162,18 @@ def main() -> int:
 
         cfg_outer = QtWidgets.QWidget(); cfg_ol = QtWidgets.QVBoxLayout(cfg_outer)
         cfg_ol.setContentsMargins(4, 4, 4, 4); cfg_ol.setSpacing(8)
+        cfg_ol.addWidget(_flow)          # stepper Configurar→Validar→Listo→Adquirir→Guardar (antes era banda global)
         # Config amigable estilo web: letra chica, casillas prolijas, pestañas internas.
         cfg_outer.setStyleSheet(
             "QWidget { font-size: 12px; }"
-            "QLabel { color:#475569; font-weight:600; }"
+            "QLabel { color:#b7c6de; font-weight:600; }"
             "QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {"
-            "  background:#ffffff; border:1px solid #d6deea; border-radius:7px;"
+            f"  background:{PANEL}; color:{INK}; border:1px solid {LINE}; border-radius:7px;"
             "  padding:4px 8px; min-height:24px; }"
             "QSpinBox, QDoubleSpinBox { padding-right:20px; }"
             "QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {"
-            "  border:1px solid #4f8fd0; }"
-            "QTableWidget { border:1px solid #e6ebf2; border-radius:10px; gridline-color:#eef2f8; }"
+            f"  border:1px solid {ACC}; }}"
+            f"QTableWidget {{ border:1px solid {LINE}; border-radius:10px; gridline-color:{LINE}; }}"
             "QTableWidget::item { padding:3px 6px; }")
 
         _is_sim = type(agent.source).__name__ == "SimulatedStreamSource"
@@ -848,7 +1181,7 @@ def main() -> int:
         # Badge REAL/SIN-HARDWARE inequívoco en el header (regla de oro: nunca simular
         # en silencio). White-label: sin marca del fabricante. Rojo = sin hardware;
         # verde = adquisición real con hardware Watermelon.
-        hdr_mode = QtWidgets.QLabel()
+        # hdr_mode ya existe (creado en el toolbar); acá solo se fija texto/estilo.
         if _is_sim:
             hdr_mode.setText("● SIN HARDWARE — MODO PRUEBA")
             hdr_mode.setStyleSheet(
@@ -859,10 +1192,6 @@ def main() -> int:
             hdr_mode.setStyleSheet(
                 "color:#052e16; background:#4ade80; border:1px solid #16a34a;"
                 "border-radius:999px; padding:4px 14px; font-weight:800; font-size:11px;")
-        try:
-            _hb.insertWidget(_hb.indexOf(hdr_status), hdr_mode)
-        except Exception:  # noqa: BLE001
-            _hb.addWidget(hdr_mode)
 
         def _dsp(mn, mx, val, step=100.0):
             s = QtWidgets.QDoubleSpinBox(); s.setRange(mn, mx); s.setValue(val); s.setSingleStep(step); return s
@@ -870,7 +1199,15 @@ def main() -> int:
         def _wrap(layout):
             w = QtWidgets.QWidget(); layout.setContentsMargins(0, 0, 0, 0); w.setLayout(layout); return w
 
-        cfg_tabs = QtWidgets.QTabWidget(); cfg_ol.addWidget(cfg_tabs, 1)
+        cfg_tabs = QtWidgets.QTabWidget()
+        # Rail de secciones a la IZQUIERDA (reemplaza la barra de tabs horizontal
+        # apretada). La barra propia del QTabWidget se oculta abajo; TODA la lógica
+        # y el gating siguen en cfg_tabs — el rail solo es un selector bonito.
+        cfg_rail = QtWidgets.QListWidget(); cfg_rail.setObjectName("cfgRail")
+        cfg_rail.setFixedWidth(212); cfg_rail.setFocusPolicy(QtCore.Qt.NoFocus)
+        _cfg_body = QtWidgets.QHBoxLayout(); _cfg_body.setSpacing(12); _cfg_body.setContentsMargins(0, 0, 0, 0)
+        _cfg_body.addWidget(cfg_rail); _cfg_body.addWidget(cfg_tabs, 1)
+        cfg_ol.addLayout(_cfg_body, 1)
 
         # ---------- Pestaña 1: Machine ----------
         pg_machine = QtWidgets.QWidget(); ml = QtWidgets.QVBoxLayout(pg_machine); ml.setSpacing(9)
@@ -929,13 +1266,127 @@ def main() -> int:
         sp_nbrg = QtWidgets.QSpinBox(); sp_nbrg.setRange(1, 12); sp_nbrg.setValue(4); r2b.addWidget(sp_nbrg)
         btn_autolay = QtWidgets.QPushButton("Auto-generate sensor layout")
         btn_autolay.setStyleSheet(
-            "QPushButton{background:#eef5ff;color:#12467f;border:1px solid #bcd6f5;font-weight:700;"
-            "padding:6px 14px;border-radius:7px;} QPushButton:hover{background:#dbe8f7;}")
+            "QPushButton{background:#15273a;color:#9bd0ef;border:1px solid #2f84c4;font-weight:700;"
+            "padding:6px 14px;border-radius:7px;} QPushButton:hover{background:#1c3a52;}")
         r2b.addWidget(btn_autolay)
-        r2b.addWidget(QtWidgets.QLabel("<i style='color:#64748b'>→ fills a recommended X/Y layout you can edit</i>"))
-        r2b.addStretch(1); ml.addLayout(r2b)
+        r2b.addWidget(QtWidgets.QLabel("<i style='color:#8aa0b6'>→ fills a recommended X/Y layout you can edit</i>"))
+        r2b.addStretch(1)
+        # Fila "Auto-generate sensor layout" OCULTA: el Constructor (paso 2) reemplaza
+        # este camino. Se deja viva (sp_nbrg/_do_autolayout) para no romper refs, pero
+        # no se muestra — una sola forma de armar sensores = menos confusión.
+        _autolay_row = QtWidgets.QWidget(); _autolay_row.setLayout(r2b); _autolay_row.hide()
+        ml.addWidget(_autolay_row)
+
+        # --- Tipo de monitoreo: acá se DECLARA qué es esta máquina (se refleja en el
+        #     badge del toolbar). Puntual = por oportunidad; En línea = continuo. ---
+        ml.addWidget(_subhdr("Tipo de monitoreo"))
+        r2c = QtWidgets.QHBoxLayout()
+        cb_montype = QtWidgets.QComboBox()
+        cb_montype.addItems(["Puntual — por oportunidad (conectás, medís, te vas)",
+                             "En línea — monitoreo continuo (equipo fijo, alarmas 24/7)"])
+        cb_montype.setMinimumWidth(380)
+        cb_montype.setToolTip("Declarás acá el rol de esta máquina. Puntual: grabás una sesión\n"
+                              "al disco y la subís después. En línea: publica en vivo a la nube\n"
+                              "con alarmas y heartbeat. El badge del toolbar lo refleja.")
+        r2c.addWidget(QtWidgets.QLabel("Esta máquina es para:"))
+        r2c.addWidget(cb_montype); r2c.addStretch(1); ml.addLayout(r2c)
+        # Sincronización en ambos sentidos con el Destino del toolbar (mismo índice).
+        cb_montype.currentIndexChanged.connect(lambda i: cb_dest.setCurrentIndex(i))
+        cb_dest.currentIndexChanged.connect(lambda i: cb_montype.setCurrentIndex(i))
+
         ml.addStretch(1)
         cfg_tabs.addTab(pg_machine, "Machine")
+
+        # --- Constructor de tren (librería de equipos premium, embebido) ---
+        # Vista PRINCIPAL de sensores/layout: armá el tren con la librería → recomienda
+        # sondas por API 670 / ISO 20816 → construye la máquina real (SensorSpec→SimMachine).
+        _train_builder = None
+        # Defaults por tipo = MISMOS que las plantillas de sim_machine (fuente única de verdad):
+        # prox 200 mV/mil, gap -9.5 V, alarma 2.5 / peligro 4.0 µm pp (API 670);
+        # accel 100 mV/g, alarma 4.5 / peligro 7.1 mm/s (ISO 20816); keyphasor 1 mV.
+        _SDEF = {
+            "prox":      dict(sens=200.0, gap=-9.5, alarm=2.5, danger=4.0),
+            "accel":     dict(sens=100.0, gap=0.0,  alarm=4.5, danger=7.1),
+            "vel":       dict(sens=100.0, gap=0.0,  alarm=4.5, danger=7.1),
+            "keyphasor": dict(sens=1.0,   gap=0.0,  alarm=0.0, danger=0.0),
+        }
+        _KMAP = {"prox": "prox", "accel": "accel", "vel": "vel", "kph": "keyphasor"}
+        # El panel 'Sensors & layout' puebla esto (stack + visor premium). Al construir
+        # una máquina mostramos el MISMO tren premium ahí (no el sketch viejo).
+        _layout_ui = {}
+        # ¿Se construyó la máquina en el Constructor en ESTA sesión? El gate lo exige
+        # (no basta con que la demo de arranque ya tenga sensores → si no, se saltaba
+        # el Constructor y Sensors mostraba la demo, no lo que armó el usuario).
+        _built = {"ok": False}
+
+        def _show_premium_layout(spec=None):
+            # Guarda el spec REAL de un build y lo pinta en el visor premium.
+            _v = _layout_ui.get("viewer")
+            if spec is not None:
+                _layout_ui["spec"] = spec
+            if _v is not None and _layout_ui.get("spec"):
+                _v.load_spec(_layout_ui["spec"])
+
+        try:
+            from field_ui.builder import TrainBuilder
+            _train_builder = TrainBuilder()
+
+            def _on_machine_built(spec):
+                # Fase 2: traduce el spec del builder → SensorSpec → SimMachine y lo
+                # carga en la config real con fill_form() (mismo camino que 'cargar máquina').
+                try:
+                    # Keyphasor(s) PRIMERO → BNC bajos (convención: KPH = BNC 1).
+                    _kph, _rest = [], []
+                    for _s in spec.get("sensors", []):
+                        _k = _KMAP.get(_s.get("k", "accel"), "accel")
+                        (_kph if _k == "keyphasor" else _rest).append((_k, _s))
+                    _sspec = []
+                    for _k, _s in (_kph + _rest):
+                        _ang = str(_s.get("ang", ""))
+                        _adeg = 45.0 if "45" in _ang else 0.0   # axial/radial/H/V → 0°
+                        _side = "R" if "R" in _ang else ("L" if "L" in _ang else "")
+                        _d = _SDEF.get(_k, _SDEF["accel"])
+                        _sspec.append(SensorSpec(_s.get("n", "CH"), _k, 1,
+                                                 _d["sens"], _adeg, side=_side,
+                                                 gap=_d["gap"], alarm=_d["alarm"],
+                                                 danger=_d["danger"]))
+                    # Orden canónico (kph → cojinete → auxiliar) y BNC SECUENCIAL 1..N
+                    # sin huecos → coincide con el orden de la tabla (fill_form usa el
+                    # mismo criterio) y la numeración corre del cojinete 1 al auxiliar.
+                    def _bk(_pair):
+                        _oi, _sp = _pair
+                        _n = (_sp.name or "").upper()
+                        if _sp.kind == "keyphasor":
+                            return (0, (_oi,))          # kph en orden de colocación (KPH, KPH2…)
+                        if _n[:1].isdigit():            # sensor de cojinete → canónico Y/X
+                            return (1, (_bearing_no(_sp.name) or 99,
+                                        0 if _n.endswith("Y") else (1 if _n.endswith("X") else 2), _n))
+                        return (2, (_oi,))              # auxiliar: orden de lista (agrupado por equipo)
+                    _sspec = [_sp for _, _sp in sorted(enumerate(_sspec), key=_bk)]
+                    for _i, _sp in enumerate(_sspec):
+                        _sp.bnc = _i + 1                # BNC secuencial 1..N (atributo real = .bnc)
+                    _ms = spec.get("machines", [])
+                    _bts = {m.get("bearing_type") for m in _ms}
+                    _bt = "mixed" if len(_bts) > 1 else ("rolling" if "rolling" in _bts else "plain")
+                    _nm = (_ms[0].get("name") if _ms else "Tren") or "Tren"
+                    _m = SimMachine(name=_nm, fs=5120.0, sensors=_sspec, bearing_type=_bt, rpm=3000.0)
+                    fill_form(_m)
+                    _built["ok"] = True         # construcción real → el gate deja avanzar
+                    _show_premium_layout(spec)  # mismo tren premium en 'Sensors & layout'
+                    # Construir = paso del flujo completo → avanza al siguiente paso
+                    # (Sensors & layout), sin saltarse el resto del flujo guiado.
+                    _unlock_upto(cfg_tabs.indexOf(pg_sensors), switch=True)
+                    QtWidgets.QMessageBox.information(
+                        win, "Máquina construida",
+                        f"{len(_sspec)} sondas aplicadas a la configuración.\n"
+                        "Revisá en 'Sensors & layout' y seguí el flujo con 'Continuar'.")
+                except Exception as _e2:  # noqa: BLE001
+                    QtWidgets.QMessageBox.warning(win, "Constructor",
+                                                  f"No se pudo aplicar la máquina:\n{_e2}")
+            _train_builder.machineBuilt.connect(_on_machine_built)
+            cfg_tabs.insertTab(1, _train_builder, "Constructor")     # tras Machine (paso 2 del flujo)
+        except Exception as _be:  # noqa: BLE001
+            print("Constructor de tren no disponible (QtWebEngine?):", _be)
 
         # ---------- Pestaña 2: Sensors & layout ----------
         pg_sensors = QtWidgets.QWidget(); sl = QtWidgets.QVBoxLayout(pg_sensors)
@@ -944,7 +1395,7 @@ def main() -> int:
             f"<span style='color:{SENSOR_COLORS['vel']}'>●</span> Velocity&nbsp;&nbsp;"
             f"<span style='color:{SENSOR_COLORS['accel']}'>●</span> Accelerometer&nbsp;&nbsp;"
             f"<span style='color:{SENSOR_COLORS['keyphasor']}'>●</span> Keyphasor"
-            f"&nbsp;&nbsp;&nbsp;<span style='color:#64748b'>API 670 angle: from TDC · "
+            f"&nbsp;&nbsp;&nbsp;<span style='color:#8aa0b6'>API 670 angle: from TDC · "
             f"R=clockwise · L=counter-clockwise (45°L+45°R=90°)</span>")
         sl.addWidget(leg)
         canv = QtWidgets.QHBoxLayout()
@@ -956,9 +1407,8 @@ def main() -> int:
                                         "Angle°", "Side", "Gap (V)", "Alarm", "Danger",
                                         "FullScale", "Active", "Coupling", "Unit", "Keyphasor",
                                         "Pair", "Plane"])
-        # En 'Sensors & layout' se ven SOLO 5 columnas esenciales: Channel/Type/BNC/Angle/Side.
-        # Sensit/Gap/Alarm/Danger + los avanzados se editan en 'Channel editor' → tabla limpia
-        # y más espacio para el diagrama.
+        # En 'Sensors & layout' solo LO BÁSICO: Channel/Type/BNC/Angle/Side. Sensit/Gap/
+        # Alarm/Danger + avanzados = 'Channel editor' (ahí se editan) → tabla limpia.
         for _c in (3, 6, 7, 8, _COL_FS, _COL_ACT, _COL_COUP, _COL_UNIT, _COL_KPH, _COL_PAIR, _COL_PLANE):
             tblc.setColumnHidden(_c, True)
         for _c in (0, 1, 2, 4, 5):
@@ -968,9 +1418,9 @@ def main() -> int:
         tblc.setShowGrid(False)
         tblc.verticalHeader().setDefaultSectionSize(26)      # filas compactas (combos no gigantes)
         tblc.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        tblc.setMinimumHeight(240); tblc.setMaximumWidth(560)
+        tblc.setMinimumHeight(240); tblc.setMaximumWidth(520)
         canv.addWidget(tblc, 2)
-        brg_plot = pg.PlotWidget(); brg_plot.setBackground("w"); brg_plot.setAspectLocked(True)
+        brg_plot = pg.PlotWidget(); brg_plot.setBackground(PANEL); brg_plot.setAspectLocked(True)
         brg_plot.hideAxis("left"); brg_plot.hideAxis("bottom"); brg_plot.setMenuEnabled(False)
         brg_plot.setMinimumWidth(420)
         brg_plot.setTitle("Machine layout", color=NAVY, size="10pt")
@@ -981,7 +1431,22 @@ def main() -> int:
             brg_plot.getPlotItem().hideButtons()
         except Exception:  # noqa: BLE001
             pass
-        canv.addWidget(brg_plot, 3)
+        # Visual = SOLO el tren premium (igual al Constructor). Se quitó el sketch
+        # pyqtgraph de ángulos (crudo); los ángulos X/Y viven en la tabla (ANGLE°/
+        # SIDE). Si una máquina se CARGA sin build, se sintetiza un tren genérico
+        # desde los cojinetes de la tabla → el visor nunca queda vacío. brg_plot se
+        # mantiene vivo (draw_bearing escribe ahí sin romper) pero NO se muestra si
+        # hay visor premium; es el fallback solo cuando no hay QtWebEngine.
+        _train_viewer = None
+        try:
+            from field_ui.builder import TrainViewer
+            _train_viewer = TrainViewer()
+            _layout_ui["viewer"] = _train_viewer
+            canv.addWidget(_train_viewer, 3)
+            brg_plot.setParent(pg_sensors); brg_plot.hide()   # vive para draw_bearing, no se muestra
+        except Exception:  # noqa: BLE001
+            _train_viewer = None
+            canv.addWidget(brg_plot, 3)                   # sin QtWebEngine → sketch
         sl.addLayout(canv, 1)
         r_sb = QtWidgets.QHBoxLayout()
         btn_add = QtWidgets.QPushButton("+ Sensor"); btn_del = QtWidgets.QPushButton("– Remove")
@@ -996,7 +1461,7 @@ def main() -> int:
         ra.addWidget(QtWidgets.QLabel("Sampling (Hz):"))
         sp_fs = QtWidgets.QSpinBox(); sp_fs.setRange(256, 102400); sp_fs.setSingleStep(1280)
         sp_fs.setToolTip("Muestreo del DAQ (S/s por canal). Se auto-ajusta a las RPM (Fmax = fs/2.56,\n"
-                         "cubre ~1X..12X). Puedes sobre-escribirlo. Tope NI-9229 = 50000 S/s.")
+                         "cubre ~1X..30X). Puedes sobre-escribirlo. Tope NI-9229 = 50000 S/s.")
         ra.addWidget(sp_fs)
 
         # Auto-fs por RPM (regla Bently Fmax = fs/2.56): elige el fs estándar más chico
@@ -1009,7 +1474,7 @@ def main() -> int:
             if rpm <= 0:
                 return
             f1x = rpm / 60.0
-            fmax_need = 12.0 * f1x                      # cubrir hasta ~12× (órbita/espectro)
+            fmax_need = 30.0 * f1x                      # cubrir hasta ~30× (armónicos, roces)
             STD = [2560, 5120, 12800, 25600]           # fs estándar (dentro del tope 9229)
             chosen = next((s for s in STD if s / 2.56 >= fmax_need), STD[-1])
             if int(sp_fs.value()) != chosen:
@@ -1076,7 +1541,7 @@ def main() -> int:
             rb.addStretch(1); al.addLayout(rb)
             acq_band[_t] = (_wfx, _wfn, _wln)
 
-        lbl_acq_df = QtWidgets.QLabel(""); lbl_acq_df.setStyleSheet("color:#64748b; font-weight:600;")
+        lbl_acq_df = QtWidgets.QLabel(""); lbl_acq_df.setStyleSheet("color:#8aa0b6; font-weight:600;")
         al.addWidget(lbl_acq_df)
         al.addWidget(QtWidgets.QLabel(
             "<i style='color:#94a3b8'>El resumen completo por canal (pareo, keyphasor, banda) "
@@ -1151,6 +1616,71 @@ def main() -> int:
         cfg_tabs.currentChanged.connect(lambda *_: _refresh_acq_info())
 
         # ---------- Pestaña: Channel editor (maestro-detalle, por norma API 670) ----------
+        # Dial de orientación de sonda estilo System1: 0°=TDC arriba, R horario,
+        # L antihorario; punto vivo en la posición absoluta mientras se edita.
+        class ProbeDial(QtWidgets.QWidget):
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self._ang = 0.0
+                self._side = ""
+                self.setFixedSize(136, 136)
+                self.setToolTip("Posición de la sonda · 0°=arriba (TDC) · R=horario · L=antihorario")
+
+            def set_probe(self, ang, side):
+                try:
+                    self._ang = float(ang or 0)
+                except Exception:  # noqa: BLE001
+                    self._ang = 0.0
+                s = (side or "").strip().upper()
+                self._side = s if s in ("R", "L") else ""
+                self.update()
+
+            def _abs(self):
+                a = self._ang % 360.0
+                return (-a) % 360.0 if self._side == "L" else a
+
+            def paintEvent(self, ev):  # noqa: N802
+                import math
+                p = QtGui.QPainter(self)
+                p.setRenderHint(QtGui.QPainter.Antialiasing)
+                w, h = self.width(), self.height()
+                cx, cy = w / 2.0, h / 2.0
+                R = min(w, h) / 2.0 - 18
+                p.setPen(QtGui.QPen(QtGui.QColor("#27425e"), 2))
+                p.setBrush(QtGui.QColor("#0e1823"))
+                p.drawEllipse(QtCore.QPointF(cx, cy), R, R)
+                # ticks cada 45°
+                p.setPen(QtGui.QPen(QtGui.QColor("#3a5570"), 1))
+                for deg in range(0, 360, 45):
+                    a = math.radians(deg)
+                    p.drawLine(QtCore.QPointF(cx + (R - 6) * math.sin(a), cy - (R - 6) * math.cos(a)),
+                               QtCore.QPointF(cx + R * math.sin(a), cy - R * math.cos(a)))
+                f = p.font(); f.setPointSize(7); f.setBold(True); p.setFont(f)
+                p.setPen(QtGui.QColor("#8aa0b6"))
+                p.drawText(QtCore.QRectF(cx - 14, cy - R - 15, 28, 12), QtCore.Qt.AlignCenter, "0°")
+                p.drawText(QtCore.QRectF(cx - 16, cy + R + 3, 32, 12), QtCore.Qt.AlignCenter, "180°")
+                p.setPen(QtGui.QColor("#2f84c4"))
+                p.drawText(QtCore.QRectF(cx + R + 1, cy - 7, 14, 14), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, "R")
+                p.setPen(QtGui.QColor("#e6b93f"))
+                p.drawText(QtCore.QRectF(cx - R - 15, cy - 7, 14, 14), QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, "L")
+                # eje (centro)
+                p.setPen(QtCore.Qt.NoPen); p.setBrush(QtGui.QColor("#6f8aa2"))
+                p.drawEllipse(QtCore.QPointF(cx, cy), 3.2, 3.2)
+                # sonda
+                ab = math.radians(self._abs())
+                px, py = cx + R * math.sin(ab), cy - R * math.cos(ab)
+                col = (QtGui.QColor("#2f84c4") if self._side == "R"
+                       else QtGui.QColor("#e6b93f") if self._side == "L"
+                       else QtGui.QColor("#34d399"))
+                p.setPen(QtGui.QPen(col, 2)); p.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(px, py))
+                p.setBrush(col); p.setPen(QtGui.QPen(QtGui.QColor("#07121c"), 1.5))
+                p.drawEllipse(QtCore.QPointF(px, py), 7, 7)
+                # lectura centro-abajo
+                f.setPointSize(8); p.setFont(f); p.setPen(QtGui.QColor("#e8f0f8"))
+                _lbl = f"{self._ang:g}°{self._side}" if self._side else f"{self._ang:g}°"
+                p.drawText(QtCore.QRectF(0, cy + 8, w, 14), QtCore.Qt.AlignHCenter, _lbl)
+                p.end()
+
         pg_ched = QtWidgets.QWidget(); cl = QtWidgets.QVBoxLayout(pg_ched); cl.setSpacing(8)
         _ched_row = {"r": None, "busy": False}
         hrow = QtWidgets.QHBoxLayout()
@@ -1163,7 +1693,7 @@ def main() -> int:
         for _b in (btn_ch_prev, btn_ch_next):
             _b.setFixedWidth(26); _b.setToolTip("Previous / next channel"); _b.setStyleSheet(_navbtn)
             hrow.addWidget(_b)
-        lbl_ch_bearing = QtWidgets.QLabel(""); lbl_ch_bearing.setStyleSheet("color:#64748b;")
+        lbl_ch_bearing = QtWidgets.QLabel(""); lbl_ch_bearing.setStyleSheet("color:#8aa0b6;")
         hrow.addWidget(lbl_ch_bearing); hrow.addStretch(1)
         cl.addLayout(hrow)
 
@@ -1210,8 +1740,18 @@ def main() -> int:
         _grp("Transducer", [("Type:", e_type), ("Sensitivity mV/EU:", e_sens),
                             ("Unit:", e_unit), ("Coupling:", e_coup)])
         _grp("", [("Full-scale (EU):", e_full), ("Gap/Bias (V):", e_gap)])
-        _grp("Orientation (TDC top · R clockwise · L counter-clockwise)",
-             [("Angle°:", e_ang), ("Side:", e_side)])
+        probe_dial = ProbeDial()
+        cl.addWidget(_subhdr("Orientation (TDC top · R clockwise · L counter-clockwise)"))
+        _orow = QtWidgets.QHBoxLayout()
+        _ocol = QtWidgets.QVBoxLayout()
+        for _lab, _wd in (("Angle°:", e_ang), ("Side:", e_side)):
+            _rr = QtWidgets.QHBoxLayout(); _rr.addWidget(QtWidgets.QLabel(_lab))
+            _wd.setMinimumWidth(150); _wd.setMaximumWidth(220)
+            _rr.addWidget(_wd); _rr.addStretch(1); _ocol.addLayout(_rr)
+        _ocol.addStretch(1)
+        _orow.addLayout(_ocol); _orow.addSpacing(24)
+        _orow.addWidget(probe_dial); _orow.addStretch(1)
+        cl.addLayout(_orow)
         _grp("Associations (phase reference + orbit pair)",
              [("Associated keyphasor:", e_kph), ("X/Y pair (orbit):", e_pair)])
         _grp("Alarms (API 670 / ISO 20816)", [("Alert:", e_alert), ("Danger:", e_danger)])
@@ -1220,11 +1760,13 @@ def main() -> int:
         btn_ch_apply.setStyleSheet(
             "QPushButton{background:#10b981;color:white;border:none;font-weight:800;"
             "padding:9px 18px;border-radius:8px;} QPushButton:hover{background:#0e9f6e;}")
-        lbl_ch_ok = QtWidgets.QLabel(""); lbl_ch_ok.setStyleSheet("color:#166534;font-weight:700;")
+        lbl_ch_ok = QtWidgets.QLabel(""); lbl_ch_ok.setStyleSheet("color:#34d399;font-weight:700;")
         arow = QtWidgets.QHBoxLayout(); arow.addStretch(1)
         arow.addWidget(lbl_ch_ok); arow.addWidget(btn_ch_apply)
         cl.addLayout(arow); cl.addStretch(1)
-        cfg_tabs.insertTab(2, pg_ched, "Channel editor")
+        # Justo DESPUÉS de "Sensors & layout" (índice dinámico: el Constructor
+        # va antes y desplaza las posiciones fijas → calcular con indexOf).
+        cfg_tabs.insertTab(cfg_tabs.indexOf(pg_sensors) + 1, pg_ched, "Channel editor")
 
         def _cell(r, c):
             it = tblc.item(r, c)
@@ -1272,6 +1814,7 @@ def main() -> int:
                 e_bearing.setValue(1)
             lbl_ch_bearing.setText("")
             lbl_ch_ok.setText("")
+            probe_dial.set_probe(e_ang.value(), e_side.currentText())
             _ched_row["busy"] = False
 
         def _ched_apply():
@@ -1329,6 +1872,9 @@ def main() -> int:
             draw_bearing()
 
         cb_ched.currentIndexChanged.connect(lambda i: _ched_load_row(i))
+        # El dial sigue a los spinners SIEMPRE (visual puro, sin depender de fila activa).
+        e_ang.valueChanged.connect(lambda *_: probe_dial.set_probe(e_ang.value(), e_side.currentText()))
+        e_side.currentTextChanged.connect(lambda *_: probe_dial.set_probe(e_ang.value(), e_side.currentText()))
         e_ang.valueChanged.connect(_ched_live_orient)
         e_side.currentTextChanged.connect(_ched_live_orient)
         e_bearing.valueChanged.connect(_ched_live_orient)
@@ -1347,7 +1893,7 @@ def main() -> int:
         pg_val = QtWidgets.QWidget(); vl = QtWidgets.QVBoxLayout(pg_val); vl.setSpacing(8)
         vtop = QtWidgets.QHBoxLayout()
         vtop.addWidget(QtWidgets.QLabel(
-            "<b>Validation</b> <span style='color:#64748b'>— API 670 / ISO 20816 · runs on the "
+            "<b>Validation</b> <span style='color:#8aa0b6'>— API 670 / ISO 20816 · runs on the "
             "current configuration</span>"))
         vtop.addStretch(1)
         btn_validate = QtWidgets.QPushButton("↻ Validate now")
@@ -1381,7 +1927,7 @@ def main() -> int:
                 val_summary.setStyleSheet("font-size:14px;font-weight:800;color:#b45309;")
             else:
                 val_summary.setText("🟢 Configuration valid — no findings")
-                val_summary.setStyleSheet("font-size:14px;font-weight:800;color:#166534;")
+                val_summary.setStyleSheet("font-size:14px;font-weight:800;color:#34d399;")
             # --- Gate de arranque (Fase 1): Start solo con 0 errores ---
             acq_state["validated"] = (ne == 0)
             if not act_stop.isEnabled():          # no tocar en medio de una adquisición
@@ -1392,16 +1938,16 @@ def main() -> int:
                 # Nota: la VISIBILIDAD de las acciones de datos ya NO depende de validar;
                 # ahora es contextual por pestaña (solo en Monitoring/datos). La validación
                 # solo controla si Start está HABILITADO (arriba).
-            _ic = {"error": ("🔴", "#b91c1c"), "warn": ("🟡", "#b45309"), "ok": ("🟢", "#166534")}
+            _ic = {"error": ("🔴", "#b91c1c"), "warn": ("🟡", "#b45309"), "ok": ("🟢", "#34d399")}
             rows = []
             for f in findings:
-                ic, col = _ic.get(f.level, ("•", "#334155"))
+                ic, col = _ic.get(f.level, ("•", "#9db6cd"))
                 rows.append(f"<div style='margin:4px 0'><span>{ic}</span> "
                             f"<span style='color:{col}'>{html.escape(f.message)}</span></div>")
             val_out.setHtml("<div style='font-family:Segoe UI,Arial;font-size:12.5px'>"
                             + "".join(rows) + "</div>")
         btn_validate.clicked.connect(_run_validation)
-        cfg_tabs.insertTab(4, pg_val, "Validation")
+        cfg_tabs.insertTab(cfg_tabs.indexOf(pg_acq) + 1, pg_val, "Validation")
         cfg_tabs.currentChanged.connect(
             lambda *_: _run_validation() if cfg_tabs.currentWidget() is pg_val else None)
 
@@ -1483,7 +2029,7 @@ def main() -> int:
         cb_ph_a = QtWidgets.QComboBox(); cb_ph_a.addItems(PHENOMENA["accel"]); r3.addWidget(cb_ph_a)
         r3.addStretch(1); sml.addLayout(r3)
         sml.addWidget(QtWidgets.QLabel(
-            "<i style='color:#64748b'>Test-bench only: injects faults/criticals to validate the "
+            "<i style='color:#8aa0b6'>Test-bench only: injects faults/criticals to validate the "
             "software without hardware. Not shown in field mode.</i>"))
         sml.addStretch(1)
         # El tab Simulator SOLO aparece en modo dev (WM_DEV=1). El producto de campo
@@ -1525,6 +2071,43 @@ def main() -> int:
                                 "(luego la abres con '📁 Open file…').")
         rb.addWidget(btn_cloud); rb.addWidget(btn_savefile); rb.addWidget(btn_save); rb.addWidget(btn_apply)
         cfg_ol.addLayout(rb)
+
+        # --- Activar el rail de secciones: ocultar la barra de tabs y sincronizar ---
+        cfg_tabs.tabBar().hide()
+        cfg_rail.setStyleSheet(
+            "QListWidget#cfgRail{background:#0e1823;border:1px solid %s;border-radius:10px;"
+            "padding:6px;outline:0;}"
+            "QListWidget#cfgRail::item{padding:13px 13px;border-radius:8px;color:%s;"
+            "font-weight:600;font-size:13px;margin:2px 1px;}"
+            "QListWidget#cfgRail::item:selected{background:%s;color:%s;"
+            "border-left:3px solid %s;padding-left:10px;}"
+            "QListWidget#cfgRail::item:disabled{color:#445268;}" % (LINE, MUTE, PANEL2, INK, CORN))
+
+        def _sync_cfg_rail(*_):
+            cfg_rail.blockSignals(True)
+            if cfg_rail.count() != cfg_tabs.count():
+                cfg_rail.clear()
+                for _i in range(cfg_tabs.count()):
+                    cfg_rail.addItem(QtWidgets.QListWidgetItem(f"  {_i + 1}   {cfg_tabs.tabText(_i)}"))
+            for _i in range(cfg_tabs.count()):
+                _it = cfg_rail.item(_i)
+                if _it is not None:
+                    _fl = _it.flags()
+                    _it.setFlags(_fl | QtCore.Qt.ItemIsEnabled if cfg_tabs.isTabEnabled(_i)
+                                 else _fl & ~QtCore.Qt.ItemIsEnabled)
+            cfg_rail.setCurrentRow(cfg_tabs.currentIndex())
+            cfg_rail.blockSignals(False)
+
+        def _cfg_rail_clicked(_row):
+            if 0 <= _row < cfg_tabs.count() and cfg_tabs.isTabEnabled(_row):
+                cfg_tabs.setCurrentIndex(_row)
+            else:                                   # sección bloqueada por gating → revertir
+                cfg_rail.blockSignals(True); cfg_rail.setCurrentRow(cfg_tabs.currentIndex()); cfg_rail.blockSignals(False)
+
+        cfg_rail.currentRowChanged.connect(_cfg_rail_clicked)
+        cfg_tabs.currentChanged.connect(_sync_cfg_rail)
+        _sync_cfg_rail()
+
         tabs.addTab(cfg_outer, "Configuration")
 
         import math as _math
@@ -1587,7 +2170,7 @@ def main() -> int:
                 for b in brs:
                     cx = xpos[b]
                     brg_plot.plot(cx + R * np.sin(th), R * np.cos(th), pen=pg.mkPen(NAVY, width=9))
-                    lb = pg.TextItem(html=f"<div style='font-size:10pt;color:#64748b;"
+                    lb = pg.TextItem(html=f"<div style='font-size:10pt;color:#8aa0b6;"
                                      f"font-weight:700'>Brg {b}</div>", anchor=(0.5, 0))
                     lb.setPos(cx, -R - 0.24); brg_plot.addItem(lb)
                     bs = [s for s in meas if _pl(s) == b]
@@ -1674,6 +2257,9 @@ def main() -> int:
             _color_name_cell(r)
 
         def fill_form(m: SimMachine):
+            # Cargar una máquina invalida el spec premium previo (un build posterior lo
+            # vuelve a setear). Así el visor sintetiza desde la tabla al cargar.
+            _layout_ui.pop("spec", None)
             # Robusto ante widgets borrados por Qt (igual que read_form): si un widget
             # del Simulador ya no existe en modo real, no revienta la carga completa.
             def _sw(fn):
@@ -1710,13 +2296,19 @@ def main() -> int:
             # Orden canónico SIEMPRE: keyphasor(s) primero, luego por cojinete, y dentro
             # de cada cojinete Y antes que X (convención del analista). Aplica a máquinas
             # cargadas o derivadas del agente real (que traían el KPH al final).
-            def _canon_key(s):
+            def _canon_key(_pair):
+                _oi, s = _pair
                 nm = (s.name or "").upper()
-                is_kph = 0 if s.kind == "keyphasor" else 1
-                brg = _bearing_no(s.name) or 99
-                axord = 0 if nm.endswith("Y") else (1 if nm.endswith("X") else 2)
-                return (is_kph, brg, axord, nm)
-            for s in sorted(m.sensors, key=_canon_key): _add_sensor_row(s)
+                # kph(0) y auxiliares(2) conservan el ORDEN DE COLOCACIÓN (índice);
+                # cojinetes(1) van canónicos (cojinete, Y antes X). Antes 'LB0011'/
+                # 'START11' colisionaban en brg 11 (dígitos del nombre) → interleaveados.
+                if s.kind == "keyphasor":
+                    return (0, (_oi,))
+                if nm[:1].isdigit():
+                    _k = _yx_sort_key(s.name)        # robusto a '1Y_D' (antes: endswith)
+                    return (1, (_bearing_no(s.name) or 99, _k[2], nm))
+                return (2, (_oi,))
+            for _oi, s in sorted(enumerate(m.sensors), key=_canon_key): _add_sensor_row(s)
             draw_bearing()
             _ched_refresh_selector()
             if tblc.rowCount():
@@ -1772,7 +2364,44 @@ def main() -> int:
                               client=_w(lambda: ed_client.text(), ""),
                               location=_w(lambda: ed_loc.text(), ""),
                               machine_type=_w(lambda: ed_type.text(), ""),
+                              instance_id=_w(lambda: str((_cfg.get("setup") or {}).get("instance_id") or ""), ""),
                               phenomena={k: v for k, v in ph.items() if v != "none"})
+
+        def _spec_from_form():
+            """Sintetiza un spec de tren genérico desde los cojinetes de la tabla.
+            Se usa cuando se CARGA una máquina sin build del Constructor, para que el
+            visor premium muestre un tren (equipo genérico + nº de cojinetes) en vez
+            de quedar vacío. Un build real siempre pisa esto."""
+            import re as _re
+            m = read_form()
+            _brg, _nk = {}, 0
+            for s in m.sensors:
+                if s.kind == "keyphasor":
+                    _nk += 1
+                    continue
+                _mt = _re.match(r"\d+", s.name or "")
+                if not _mt:
+                    continue
+                _b = int(_mt.group())
+                _brg.setdefault(_b, "rolling" if s.kind == "accel" else "journal")
+            if not _brg:
+                return None
+            _n = max(_brg)                       # nº de cojinete más alto ≈ cantidad
+            _bt = "journal" if "journal" in _brg.values() else "rolling"
+            _etype = "turb" if _bt == "journal" else "motor"
+            return {"machines": [{"type": _etype, "name": m.name or "Máquina",
+                                  "bearings": _n, "bearing_type": _bt, "axial": 0}],
+                    "keyphasors": _nk, "sensors": []}
+
+        def _refresh_layout_view(*_):
+            """Pinta el visor premium: spec real del build si existe, si no uno
+            sintetizado desde la tabla (máquina cargada)."""
+            _v = _layout_ui.get("viewer")
+            if _v is None:
+                return
+            _sp = _layout_ui.get("spec") or _spec_from_form()
+            if _sp:
+                _v.load_spec(_sp)
 
         def _setup_to_sim(setup) -> SimMachine:
             """AcqSetup (nube/RM) → SimMachine (formato del nativo) para poder editar y
@@ -1860,9 +2489,9 @@ def main() -> int:
             try:
                 save_to_library(m); refresh_lib()
                 _nice("Configuration saved",
-                      "<div style='font-size:15px'><b style='color:#166534'>💾 Saved on this PC</b></div>"
+                      "<div style='font-size:15px'><b style='color:#34d399'>💾 Saved on this PC</b></div>"
                       f"<div style='color:#0F1E3D;margin-top:6px'><b>{m.name}</b> · local library</div>"
-                      "<div style='color:#64748b;margin-top:8px'>Stored locally only. To share it with the "
+                      "<div style='color:#8aa0b6;margin-top:8px'>Stored locally only. To share it with the "
                       "web/other PCs, use <b>Save machine to Watermelon System</b> (cloud).</div>")
             except Exception as e:  # noqa: BLE001
                 QtWidgets.QMessageBox.warning(win, "Library", f"Could not save: {e}")
@@ -1873,6 +2502,33 @@ def main() -> int:
             al loop de main que rearme la ventana con la nueva máquina."""
             import tempfile, types
             m = read_form()
+            # MISMA máquina que ya está armada → no rearmar la ventana (antes cada Medir
+            # cerraba y abría la ventana aunque nada hubiera cambiado).
+            try:
+                _cur = getattr(args, "machine_file", "") or ""
+                def _canon(mm):
+                    # Solo lo que ARMA la adquisición/ventana: canales (nombre, tipo, BNC,
+                    # sensibilidad) y muestreo. Alarmas, gap, rpm, ficha → no rearman.
+                    d = SimMachine.from_dict(mm.to_dict()).to_dict()
+                    return (round(float(d.get("fs") or 0), 3), sorted(
+                        (int(x.get("bnc", 0)), str(x.get("name", "")), str(x.get("kind", "")),
+                         round(float(x.get("sensitivity", 0) or 0), 6)) for x in (d.get("sensors") or [])))
+                _ca = _canon(SimMachine.load(_cur)) if (_cur and os.path.isfile(_cur)) else None
+                _cb_ = _canon(m)
+                _diag(f"MEDIR current_file={_cur!r} same={_ca == _cb_} "
+                      f"cur={_ca} new={_cb_}")
+                if _ca is not None and _ca == _cb_:
+                    try:
+                        m.save(_cur)                 # guarda alarmas/ficha nuevas sin rearmar
+                    except Exception:  # noqa: BLE001
+                        pass
+                    pending["same_machine"] = True
+                    return
+                if os.environ.get("WM_DEV_SNAPSHOT"):
+                    _a = SimMachine.load(_cur).to_dict(); _b = SimMachine.from_dict(m.to_dict()).to_dict()
+                    print("DEV_DIFF", {k: (_a.get(k), _b.get(k)) for k in _b if _a.get(k) != _b.get(k)})
+            except Exception:  # noqa: BLE001
+                pass
             path = os.path.join(tempfile.gettempdir(), "wm_apply_machine.json")
             m.save(path)
             try:                                    # validar que la config se puede construir
@@ -1886,6 +2542,9 @@ def main() -> int:
                     f"measured:\n\n{type(e).__name__}: {e}")
                 return
             pending["path"] = path                  # el loop de main reconstruye en caliente
+            # Pantalla de carga a ventana completa mientras se arma la nueva (antes
+            # parecía que la app se cerraba y se volvía a abrir sola).
+            _show_rebuild_cover("Preparando la medición…", f"Aplicando «{m.name}» al hardware")
             app.quit()
 
         def _form_to_setup():
@@ -1982,18 +2641,18 @@ def main() -> int:
                 btn_cloud.setEnabled(True); btn_cloud.setText("Save machine to Watermelon System")
                 if res.get("ok"):
                     _nice("Machine saved",
-                          "<div style='font-size:16px'><b style='color:#166534'>☁ Machine saved to "
+                          "<div style='font-size:16px'><b style='color:#34d399'>☁ Machine saved to "
                           "Watermelon System</b></div>"
                           f"<div style='color:#0F1E3D;margin-top:6px'><b>{res.get('name','')}</b> · "
                           f"{len(setup.channels)} channels</div>"
-                          "<div style='color:#64748b;margin-top:8px'>Now available in the web "
+                          "<div style='color:#8aa0b6;margin-top:8px'>Now available in the web "
                           "(Remote Monitoring). 🍉</div>")
                 elif res.get("reason") == "offline":
                     _nice("Save machine", "<b>No cloud connection.</b> Check internet and try again "
                           "(the machine is still in your local library).", QtWidgets.QMessageBox.Warning)
                 else:
                     _nice("Save machine", f"<b style='color:#b91c1c'>Could not save</b><br>"
-                          f"<span style='color:#334155'>{res.get('reason','?')}</span>",
+                          f"<span style='color:#9db6cd'>{res.get('reason','?')}</span>",
                           QtWidgets.QMessageBox.Warning)
             QtCore.QTimer.singleShot(300, _check)
 
@@ -2012,10 +2671,10 @@ def main() -> int:
             cfg_tabs.setCurrentWidget(pg_sensors)          # mostrar el resultado
             _refresh_acq_info()
             _nice("Layout ready",
-                  "<div style='font-size:15px'><b style='color:#166534'>✅ Recommended layout generated</b></div>"
+                  "<div style='font-size:15px'><b style='color:#34d399'>✅ Recommended layout generated</b></div>"
                   f"<div style='color:#0F1E3D;margin-top:6px'>{nb} bearings · keyphasor + X/Y per bearing "
                   f"({nb * 2 + 1} channels).</div>"
-                  "<div style='color:#64748b;margin-top:8px'>Review/edit angles, alarms and gaps in "
+                  "<div style='color:#8aa0b6;margin-top:8px'>Review/edit angles, alarms and gaps in "
                   "<b>Sensors &amp; layout</b>, then continue. 🍉</div>")
 
         def _add_sensor_click():
@@ -2045,10 +2704,10 @@ def main() -> int:
                     pass
             n = tblc.rowCount()
             _nice("Changes applied",
-                  "<div style='font-size:15px'><b style='color:#166534'>✓ Changes applied</b></div>"
+                  "<div style='font-size:15px'><b style='color:#34d399'>✓ Changes applied</b></div>"
                   f"<div style='color:#0F1E3D;margin-top:6px'>Layout diagram &amp; Summary updated · "
                   f"{n} channels · rotation {cb_rot.currentText()}</div>"
-                  "<div style='color:#64748b;margin-top:8px'>Revisá el diagrama y la pestaña "
+                  "<div style='color:#8aa0b6;margin-top:8px'>Revisá el diagrama y la pestaña "
                   "<b>Summary</b>. Para medir con esta config usá <b>Apply &amp; measure</b>.</div>")
         btn_refresh.clicked.connect(_refresh_all)
         # En "Channel editor" manda su propio "✓ Apply to channel" (por canal); ahí ocultamos
@@ -2064,15 +2723,20 @@ def main() -> int:
         # Redibujar el diagrama al entrar a "Sensors & layout" → evita que quede viejo
         # (ej. cambiabas rotación a CW en Machine y el diagrama seguía mostrando CCW).
         cfg_tabs.currentChanged.connect(
-            lambda *_: draw_bearing() if cfg_tabs.currentWidget() is pg_sensors else None)
+            lambda *_: (draw_bearing(), _refresh_layout_view())
+            if cfg_tabs.currentWidget() is pg_sensors else None)
 
         # ====== Flujo guiado (Ola B #1): gating de sub-pestañas + "Continuar →" ======
         # Hard-gating con ANTI-LOCKOUT: se desbloquea TODO al Cargar/Importar/Auto-
         # generar y hay escape manual (File → Unlock all configuration steps). Si la
         # máquina de arranque ya trae sensores (lanzada real con canales) → todo abierto.
-        _GATE_TABS = [cfg_tabs.indexOf(w) for w in
-                      (pg_machine, pg_sensors, pg_ched, pg_acq, pg_val, pg_sum)]
-        _GATE_TABS = [i for i in _GATE_TABS if i >= 0]
+        # Flujo: Machine (1) → Constructor (2) → Sensors/Channel → Acq → Val → Summary.
+        # El Constructor entra al gate para que no se pueda saltar (si está disponible).
+        _GATE_WIDGETS = [pg_machine]
+        if _train_builder is not None:
+            _GATE_WIDGETS.append(_train_builder)
+        _GATE_WIDGETS += [pg_sensors, pg_ched, pg_acq, pg_val, pg_sum]
+        _GATE_TABS = sorted(i for i in (cfg_tabs.indexOf(w) for w in _GATE_WIDGETS) if i >= 0)
         _gmin = min(_GATE_TABS) if _GATE_TABS else 0
         _gmax = max(_GATE_TABS) if _GATE_TABS else 0
         _gate = {"unlocked": {_gmin}}
@@ -2080,6 +2744,7 @@ def main() -> int:
         def _apply_gate():
             for i in _GATE_TABS:
                 cfg_tabs.setTabEnabled(i, i in _gate["unlocked"])
+            _sync_cfg_rail()          # refleja el bloqueo/desbloqueo en el rail de secciones
 
         def _unlock_upto(i, switch=False):
             for j in _GATE_TABS:
@@ -2090,6 +2755,7 @@ def main() -> int:
                 cfg_tabs.setCurrentIndex(i)
 
         def _unlock_all_tabs(*_):
+            _built["ok"] = True        # Cargar/Importar/Auto-gen/Unlock = config completa
             _unlock_upto(_gmax)
 
         def _sync_next_btn(*_):
@@ -2098,11 +2764,45 @@ def main() -> int:
 
         def _gate_check(i):
             m = read_form()
-            if i == cfg_tabs.indexOf(pg_machine) and not (m.name or "").strip():
-                return "Ponle nombre a la máquina antes de continuar."
+            if i == cfg_tabs.indexOf(pg_machine):
+                # TODOS los campos de identidad del activo son obligatorios.
+                _miss = [_lbl for _lbl, _v in (("nombre", m.name),
+                                               ("tag", getattr(m, "tag", "")),
+                                               ("cliente", getattr(m, "client", "")),
+                                               ("location", getattr(m, "location", "")))
+                         if not (_v or "").strip()]
+                if _miss:
+                    return "Completá en Machine: " + ", ".join(_miss) + " — antes de continuar."
+            # Constructor: exige una construcción REAL esta sesión (no basta con que la
+            # demo de arranque traiga sensores → si no, se saltaba y Sensors mostraba la demo).
+            if (_train_builder is not None and i == cfg_tabs.indexOf(_train_builder)
+                    and not _built["ok"]):
+                return ("Armá el tren y tocá 'Construir máquina →' antes de continuar.\n"
+                        "(O cargá una máquina guardada con 'Cargar'.)")
             if i == cfg_tabs.indexOf(pg_sensors) and len(m.sensors) < 1:
-                return "Agrega sensores (usá 'Auto-generate sensor layout')."
+                return "Agrega sensores: construí el tren en el Constructor (paso 2)."
             return ""
+
+        def _prompt_save_machine():
+            """Al terminar el flujo (llegar a Summary): ofrecer guardar la máquina."""
+            if QtWidgets.QMessageBox.question(
+                    win, "Guardar máquina",
+                    "Configuración completa. ¿Guardar la máquina en la librería ahora?",
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    QtWidgets.QMessageBox.Yes) == QtWidgets.QMessageBox.Yes:
+                do_save_lib()
+
+        def _advance(i):
+            # Aplicar en silencio (equivale a 'Apply changes' sin el modal): propaga
+            # la máquina/geometría a diagrama, Summary, Acq y selector de canal.
+            for _fn in (draw_bearing, _refresh_acq_info, _refresh_summary, _ched_refresh_selector):
+                try:
+                    _fn()
+                except Exception:  # noqa: BLE001
+                    pass
+            _unlock_upto(i + 1, switch=True)
+            if cfg_tabs.currentWidget() is pg_sum:   # último paso → pedir guardar
+                _prompt_save_machine()
 
         def _do_continue():
             i = cfg_tabs.currentIndex()
@@ -2111,7 +2811,7 @@ def main() -> int:
             if i == cfg_tabs.indexOf(pg_val):          # Validation → usa su propio chequeo
                 _run_validation()
                 if acq_state.get("validated"):
-                    _unlock_upto(i + 1, switch=True)
+                    _advance(i)
                 else:
                     QtWidgets.QMessageBox.information(
                         win, "Validation", "Corrige los errores de Validation antes de continuar.")
@@ -2120,7 +2820,7 @@ def main() -> int:
             if err:
                 QtWidgets.QMessageBox.information(win, "Falta un paso", err)
                 return
-            _unlock_upto(i + 1, switch=True)
+            _advance(i)
 
         btn_next.clicked.connect(_do_continue)
         cfg_tabs.currentChanged.connect(_sync_next_btn)
@@ -2192,7 +2892,9 @@ def main() -> int:
         def _export_config():
             import json as _json
             from dataclasses import asdict as _asdict
-            setup = _form_to_setup()                   # captura TODO el formulario (AcqSetup)
+            # Con config.html activo, su setup es la fuente COMPLETA (incluye enlace Live,
+            # origen Modbus y tren); si no, se captura del formulario Qt.
+            setup = (_cfg_current_setup() if _cfg.get("view") is not None else None) or _form_to_setup()
             nch = len(setup.channels)
             if nch == 0:
                 _r = QtWidgets.QMessageBox.question(
@@ -2210,12 +2912,8 @@ def main() -> int:
                 return
             if not path.lower().endswith((".wmmachine", ".json")):
                 path += ".wmmachine"
-            payload = {"wm_format": "acqsetup",
-                       "machine": _asdict(setup.machine),
-                       "channels": [_asdict(c) for c in setup.channels],
-                       "acquisition": _asdict(setup.acquisition),
-                       "acquisition_by_type": {t: _asdict(p) for t, p in
-                                               (getattr(setup, "acquisition_by_type", {}) or {}).items()}}
+            from core.remote_monitoring.config import setup_to_dict as _std
+            payload = {"wm_format": "acqsetup", **_std(setup)}
             try:
                 with open(path, "w", encoding="utf-8") as f:
                     _json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -2249,11 +2947,13 @@ def main() -> int:
                     from core.remote_monitoring.config import setup_from_dict
                     setup = setup_from_dict(data)
                     _apply_setup(setup)
+                    _cfg["imported"] = setup           # config.html recibe la config COMPLETA
                     nch = len(setup.channels); mc = setup.machine
                     name, tagv, clientv, locv = mc.name, mc.tag, mc.client, mc.location
                     rot, rpm = mc.rotation, mc.rpm_nominal
                 else:                              # formato viejo (SimMachine) — compat
                     m = SimMachine.load(path); fill_form(m)
+                    _cfg["imported"] = _form_to_setup()
                     nch = len(m.sensors); name, tagv, clientv, locv = m.name, m.tag, m.client, m.location
                     rot, rpm = m.rotation, m.rpm
                 _unlock_all_tabs()
@@ -2290,15 +2990,532 @@ def main() -> int:
 
         # Estado inicial del gating (se corre tras el fill_form de arranque, más abajo).
         def _init_gate():
-            try:
-                if len(read_form().sensors) >= 1:
-                    _unlock_all_tabs()
-                else:
-                    _apply_gate()
-            except Exception:  # noqa: BLE001
-                _unlock_all_tabs()
+            # El flujo SIEMPRE arranca bloqueado (solo el primer paso), aunque el
+            # arranque traiga una máquina demo con sensores. Para editar una máquina
+            # ya existente sin recorrer el flujo: usar Cargar/Importar (desbloquean todo).
+            _apply_gate()
             _sync_next_btn()
         _init_gate()
+
+        # ====== config.html — configuración de 8 pasos, MISMO archivo que la web ======
+        # La pantalla de Configuración pasa a ser native/field_ui/config.html (idéntica a
+        # pages/00_Machines.py). Las pestañas Qt quedan OCULTAS como modelo interno: la
+        # adquisición sigue leyendo read_form()/widgets → nada cambia al medir. Python es
+        # el host (core.remote_monitoring.config_bridge). Escape: WM_LEGACY_CONFIG=1.
+        _cfg = {"view": None, "setup": None, "sid": None, "imported": None, "tok": 0,
+                "base": None, "notified": None, "busy": False}   # base = versión de la nube cargada
+
+        def _cfg_current_setup():
+            from core.remote_monitoring.config import setup_from_dict as _sfd
+            return _sfd(_cfg["setup"]) if _cfg.get("setup") else None
+
+        def _cfg_extras_apply(setup):
+            """Lo que _apply_setup no cubre: modo de operación, muestreo, bandas por
+            tipo, banda del Direct, canal activo, tipo de monitoreo y spec del tren."""
+            def _t(fn):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    pass
+            _t(lambda: cb_mode.setCurrentText(MODE_LABELS.get(setup.op_mode, MODE_LABELS["estable"])))
+            _t(lambda: sp_avg.setValue(int(setup.acquisition.averages)))      # tras el modo
+            if setup.sampling_hz:
+                _t(lambda: sp_fs.setValue(int(setup.sampling_hz)))           # tras las RPM
+            for _ty in ("proximity", "velometer", "accelerometer"):
+                _bp = (setup.acquisition_by_type or {}).get(_ty)
+                if _bp is None:
+                    continue
+                _fx, _fn, _ln = acq_band[_ty]
+                _t(lambda w=_fx, v=_bp.fmax_hz: w.setValue(float(v)))
+                _t(lambda w=_fn, v=_bp.fmin_hz: w.setValue(float(v)))
+                _t(lambda w=_ln, v=_bp.lines: w.setCurrentText(str(int(v))))
+            for _k, (_wmn, _wmx) in meas_band.items():
+                _v = (setup.measure_band or {}).get(_k)
+                if _v and len(_v) >= 2:
+                    _t(lambda w=_wmn, x=_v[0]: w.setValue(float(x)))
+                    _t(lambda w=_wmx, x=_v[1]: w.setValue(float(x)))
+            _act = {c.point_label: c.active for c in setup.channels}
+            for _r in range(tblc.rowCount()):
+                _it = tblc.item(_r, 0)
+                if _it is not None and _it.text() in _act:
+                    _t(lambda r=_r, a=_act[_it.text()]: tblc.setItem(
+                        r, _COL_ACT, QtWidgets.QTableWidgetItem("1" if a else "0")))
+            _t(lambda: cb_montype.setCurrentIndex(1 if setup.mode == "online" else 0))
+            if setup.layout and setup.layout.get("machines"):
+                _layout_ui["spec"] = setup.layout
+                _built["ok"] = True
+
+        def _cfg_sync_widgets():
+            setup = _cfg_current_setup()
+            if setup is None:
+                return
+            try:
+                _apply_setup(setup)
+                _cfg_extras_apply(setup)
+            except Exception as _e:  # noqa: BLE001
+                print("config.html → widgets:", _e)
+
+        def _cfg_sync_later():
+            _cfg["tok"] += 1
+            _tok = _cfg["tok"]
+            QtCore.QTimer.singleShot(1200, lambda: _cfg_sync_widgets() if _tok == _cfg["tok"] else None)
+
+        def _cfg_hw():
+            """Módulos del chasis detectados: [{slot, kind: px|vb}] (px = proximidad DC
+            NI 9229, vb = vibración NI 9234). Cacheado; [] sin hardware/driver."""
+            if _cfg.get("hw") is not None:
+                return _cfg["hw"]
+            out = []
+            try:
+                import re as _re
+                from nidaqmx.system import System as _Sys
+                for d in _Sys.local().devices:
+                    mm = _re.search(r"Mod(\d+)$", d.name or "")
+                    pt = str(getattr(d, "product_type", "") or "").upper()
+                    kind = "px" if "9229" in pt else "vb" if "9234" in pt else None
+                    if mm and kind:
+                        out.append({"slot": int(mm.group(1)), "kind": kind})
+            except Exception:  # noqa: BLE001
+                out = []
+            _cfg["hw"] = out
+            return out
+
+        def _cfg_fit_hw(setup, why=""):
+            """Ajusta los BNC al hardware detectado; devuelve (setup, texto del aviso)."""
+            try:
+                from core.remote_monitoring.builder_spec import fit_bncs_to_hardware as _fit
+                setup, moved = _fit(setup, _cfg_hw())
+            except Exception:  # noqa: BLE001
+                return setup, ""
+            if not moved:
+                return setup, ""
+            return setup, ("BNC ajustados al hardware de la maleta" + (f" ({why})" if why else "") + ": "
+                           + ", ".join(f"{l.replace('_', '')} {o}→{n}" for l, o, n in moved))
+
+        def _cfg_library():
+            """Máquinas para "Load": primero las de la NUBE (la fuente única), después
+            las de este PC que NO están en la nube. Una copia local de una máquina que
+            ya está en la nube no se repite (antes salían muchos "Rotor Kit")."""
+            import re as _re
+
+            def _k(n):
+                return _re.sub(r"[^a-z0-9]", "", str(n or "").lower())
+
+            cloud, local = [], []
+            seen = set()
+            try:
+                from core.remote_monitoring.config import _rm_client, _RM_SETUPS_TABLE
+                _c = _rm_client()
+                if _c is not None:
+                    _res = _c.table(_RM_SETUPS_TABLE).select("id, name, metadata").execute()
+                    for _r in _res.data or []:
+                        _m = _r.get("metadata") or {}
+                        _v = _m.get("_version")
+                        _nm = (_m.get("machine") or {}).get("name") or _r.get("name") or _r["id"]
+                        seen.update({_k(_r["id"]), _k(_r.get("name")), _k(_nm)})
+                        cloud.append({"id": f"cloud:{_r['id']}",
+                                      "label": f"☁ {_nm}  ·  "
+                                               f"{('v' + str(_v)) if _v else 'unversioned'}  ·  "
+                                               f"{'online' if _m.get('mode') == 'online' else 'spot'}"})
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from core.remote_monitoring.config import list_setups as _ls_local
+                for _n in _ls_local():
+                    if _k(_n) not in seen:
+                        seen.add(_k(_n))
+                        local.append({"id": f"acq:{_n}", "label": f"{_n}  ·  this PC"})
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                for _n in (list_machines() or []):
+                    if _k(_n) not in seen and _n not in _GENERIC_MACHINE:
+                        seen.add(_k(_n))
+                        local.append({"id": f"lib:{_n}", "label": f"{_n}  ·  this PC (library)"})
+            except Exception:  # noqa: BLE001
+                pass
+            return sorted(cloud, key=lambda i: i["label"].lower()) + \
+                sorted(local, key=lambda i: i["label"].lower())
+
+        def _cfg_versions(sid):
+            if not sid:
+                return []
+            try:
+                from core.remote_monitoring import setup_versions as _sv
+                return _sv.list_versions(sid)
+            except Exception:  # noqa: BLE001
+                return []
+
+        def _cfg_send_init(setup, *, sid=None, base=None, unlocked=None, step=0, built=None, toast=""):
+            from core.remote_monitoring import config_bridge as _cb
+            _cfg["setup"] = _cb.normalize(setup)
+            _cfg["sid"] = sid
+            _cfg["base"] = base
+            try:
+                from core.remote_monitoring.client_link import fetch_choices as _fc
+                _clients = _fc()
+            except Exception:  # noqa: BLE001
+                _clients = []
+            msg = _cb.init_message(setup, host="field", library=_cfg_library(),
+                                   versions=_cfg_versions(sid), current_id=(f"cloud:{sid}" if sid else ""),
+                                   unlocked=unlocked, step=step, clients=_clients)
+            if built is not None:
+                msg["built"] = built
+            if toast:
+                msg["toast"] = toast
+            _cfg["view"].send(msg)
+
+        def _cfg_load(item_id):
+            from core.remote_monitoring.config import setup_from_dict as _sfd, load_setup as _lsl
+            kind, _, key = (item_id or "").partition(":")
+            setup, sid, base = None, None, None
+            try:
+                if kind == "cloud":
+                    from core.remote_monitoring.config import _rm_client, _RM_SETUPS_TABLE
+                    _res = (_rm_client().table(_RM_SETUPS_TABLE).select("metadata")
+                            .eq("id", key).single().execute())
+                    _m = dict((_res.data or {}).get("metadata") or {})
+                    _v = _m.pop("_version", None)
+                    setup, sid = _sfd(_m), key
+                    base = int(_v) if _v else None
+                elif kind == "acq":
+                    setup = _lsl(key)
+                elif kind == "lib":
+                    fill_form(load_from_library(key))
+                    setup = _form_to_setup()
+            except Exception as _e:  # noqa: BLE001
+                _cfg["view"].send({"wm": "toast", "text": f"Could not load: {_e}"})
+                return
+            if setup is None:
+                _cfg["view"].send({"wm": "toast", "text": "Could not load that machine"})
+                return
+            setup, _fit_msg = _cfg_fit_hw(setup)
+            _cfg_send_init(setup, sid=sid, base=base, unlocked=_cb_last(), step=0,
+                           toast=f"Loaded {setup.machine.name}" + (f" · v{base}" if base else "")
+                           + (f" — {_fit_msg}. Pulsa Guardar para conservarlo." if _fit_msg else ""))
+            _cfg_sync_widgets()
+            try:
+                _unlock_all_tabs()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _cfg_author():
+            try:
+                import getpass as _gp
+                return _gp.getuser()
+            except Exception:  # noqa: BLE001
+                return "field"
+
+        def _cfg_run_upload(setup, sid, base, on_done):
+            """Sube en un hilo (field_upload respeta la versión base) y llama
+            on_done(res) en el hilo de la UI."""
+            res = {}
+
+            def _work():
+                try:
+                    from core.remote_monitoring import setup_versions as _sv
+                    res.update(_sv.field_upload(setup, sid, base, author=_cfg_author()))
+                except Exception as _e:  # noqa: BLE001
+                    res.update({"ok": False, "reason": f"{type(_e).__name__}: {_e}"})
+                res["done"] = True
+            _cfg["busy"] = True
+            threading.Thread(target=_work, daemon=True).start()
+
+            def _check():
+                if not res.get("done"):
+                    QtCore.QTimer.singleShot(400, _check)
+                    return
+                _cfg["busy"] = False
+                on_done(res)
+            QtCore.QTimer.singleShot(300, _check)
+
+        def _cfg_save_cloud():
+            setup = _cfg_current_setup()
+            if setup is None or not setup.channels:
+                _cfg["view"].send({"wm": "toast", "text": "Add at least one sensor before saving"})
+                return
+            if _cfg.get("busy"):
+                _cfg["view"].send({"wm": "toast", "text": "Upload in progress…"})
+                return
+            from core.remote_monitoring.config import _slug, save_setup as _save_local
+            sid = _cfg.get("sid") or _slug(setup.machine.name or "Machine")
+            base = _cfg.get("base")
+
+            def _done(res):
+                from core.remote_monitoring import config_bridge as _cb
+                from core.remote_monitoring import setup_versions as _sv
+                if res.get("ok"):
+                    _cfg["sid"] = sid
+                    if res.get("published"):
+                        _cfg["base"] = int(res["published"])
+                    _sv.clear_pending()
+                    _cfg["view"].send({"wm": "versions", "versions": _cb.versions_view(_cfg_versions(sid)),
+                                       "toast": res.get("text", "Saved")})
+                    return
+                try:
+                    _save_local(setup)                     # offline-first: queda en este PC
+                except Exception:  # noqa: BLE001
+                    pass
+                if res.get("offline") or res.get("reason") == "offline":
+                    _sv.queue_pending(setup, sid, base)    # se reintenta sola al volver la conexión
+                    _cfg["view"].send({"wm": "toast", "text": "No cloud connection — saved on this PC. "
+                                       "It uploads automatically when the connection returns."})
+                else:
+                    _cfg["view"].send({"wm": "toast",
+                                       "text": f"Could not save to the cloud: {res.get('reason')}"})
+            _cfg_run_upload(setup, sid, base, _done)
+
+        def _cfg_retry_pending():
+            """Cada 2 min: si quedó una subida pendiente (sin internet), reintenta."""
+            try:
+                from core.remote_monitoring import setup_versions as _sv
+                from core.remote_monitoring.config import setup_from_dict as _sfd
+                pend = _sv.read_pending()
+                if not pend or _cfg.get("busy") or _cfg.get("view") is None:
+                    return
+                setup = _sfd(pend.get("setup") or {})
+
+                def _done(res):
+                    if res.get("ok"):
+                        _sv.clear_pending()
+                        if _cfg.get("sid") in (None, pend.get("sid")):
+                            _cfg["sid"] = pend.get("sid")
+                            if res.get("published"):
+                                _cfg["base"] = int(res["published"])
+                        _cfg["view"].send({"wm": "toast", "text": "Pending upload sent — " + res.get("text", "")})
+                    elif not res.get("offline"):
+                        _sv.clear_pending()                # error real (no de red): no insistir en bucle
+                        _cfg["view"].send({"wm": "toast",
+                                           "text": f"Pending upload failed: {res.get('reason')}"})
+                _cfg_run_upload(setup, pend.get("sid"), pend.get("base"), _done)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _cfg_check_newer():
+            """Cada 5 min: si la web publicó una versión más nueva de la máquina
+            cargada, avisa con un botón para cargarla (no la cambia sola)."""
+            sid, base = _cfg.get("sid"), _cfg.get("base")
+            if not sid or not base or _cfg.get("view") is None:
+                return
+            out = {}
+
+            def _work():
+                try:
+                    from core.remote_monitoring import setup_versions as _sv
+                    out["pub"] = _sv.published_version(_sv.list_versions(sid))
+                except Exception:  # noqa: BLE001
+                    out["pub"] = None
+                out["done"] = True
+            threading.Thread(target=_work, daemon=True).start()
+
+            def _check():
+                if not out.get("done"):
+                    QtCore.QTimer.singleShot(500, _check)
+                    return
+                pub = out.get("pub")
+                if pub and pub > int(base) and _cfg.get("sid") == sid and _cfg.get("notified") != (sid, pub):
+                    _cfg["notified"] = (sid, pub)
+                    _cfg["view"].send({"wm": "notice", "load": f"cloud:{sid}", "label": f"Load v{pub}",
+                                       "text": f"v{pub} of this machine was published on the web "
+                                               f"(you are on v{base})."})
+            QtCore.QTimer.singleShot(500, _check)
+
+        def _cfg_on_message(m):
+            from core.remote_monitoring import config_bridge as _cb
+            wm = m.get("wm")
+            if m.get("setup"):
+                _cfg["setup"] = m["setup"]
+            if wm == "changed":
+                _cfg_sync_later()
+                return
+            if wm != "action":
+                return
+            name = m.get("name")
+            if name == "load":
+                _cfg_load(m.get("id"))
+            elif name == "new":
+                from core.remote_monitoring.config import AcqSetup as _AS, MachineConfig as _MC
+                _cfg_send_init(_AS(machine=_MC(name="", rpm_nominal=3000.0)), unlocked=0, step=0,
+                               built=False, toast="New machine — fill the asset record, then Continuar")
+                _built["ok"] = False
+            elif name == "build":
+                out = _cb.handle_build(_cfg["setup"] or {}, m.get("spec") or {}, hw=_cfg_hw())
+                _cfg["setup"] = out["setup"]
+                _built["ok"] = True
+                _layout_ui["spec"] = m.get("spec") or {}
+                _cfg["view"].send(out)
+                _cfg_sync_later()
+            elif name == "validate":
+                _cfg_sync_widgets()
+                try:
+                    _run_validation()                      # gating de Iniciar (0 errores)
+                except Exception:  # noqa: BLE001
+                    pass
+                _cfg["view"].send({"wm": "findings", "findings": _cb.findings(_cfg["setup"] or {})})
+            elif name == "apply":
+                _cfg_sync_widgets()
+            elif name == "save":
+                # UN solo Guardar: este PC (setup completo + librería) y la nube.
+                # Sin internet queda en cola y sube solo (ver _cfg_retry_pending).
+                _cfg_sync_widgets()
+                try:
+                    from core.remote_monitoring.config import save_setup as _save_local
+                    _save_local(_cfg_current_setup())
+                    save_to_library(read_form()); refresh_lib()
+                except Exception:  # noqa: BLE001
+                    pass
+                _cfg_save_cloud()
+            elif name == "save_cloud":
+                _cfg_save_cloud()
+            elif name == "save_local":
+                _cfg_sync_widgets()
+                try:
+                    from core.remote_monitoring.config import save_setup as _save_local
+                    _save_local(_cfg_current_setup())     # AcqSetup completo (Live, Modbus, tren)
+                except Exception:  # noqa: BLE001
+                    pass
+                do_save_lib()
+            elif name == "save_file":
+                _cfg_sync_widgets()
+                _export_config()
+            elif name == "open_file":
+                _cfg["imported"] = None
+                _import_config()
+                if _cfg.get("imported") is not None:
+                    _cfg_send_init(_cfg["imported"], unlocked=_cb_last(), step=0, toast="File loaded")
+                    _cfg_extras_apply(_cfg["imported"])
+            elif name == "apply_measure":
+                _diag("CLICK medir")
+                fs = _cb.findings(_cfg["setup"] or {})
+                if _cb.n_errors(fs):
+                    _cfg["view"].send({"wm": "findings", "findings": fs,
+                                       "toast": "Fix Validation errors before measuring"})
+                    return
+                _fs0 = _cfg_current_setup()
+                if _fs0 is not None:
+                    _fs1, _fit_msg = _cfg_fit_hw(_fs0, "antes de medir")
+                    if _fit_msg:
+                        _cfg["setup"] = _cb.normalize(_fs1)
+                        _cfg["view"].send({"wm": "setup", "setup": _cfg["setup"], "toast": _fit_msg})
+                _cfg_sync_widgets()
+                _cfg["view"].send({"wm": "toast", "text": "Preparando la medición…"})
+                do_apply()
+                _carry = {"setup": _cfg.get("setup"), "sid": _cfg.get("sid"), "base": _cfg.get("base")}
+                if pending.pop("same_machine", False):
+                    _diag("RESULT misma maquina -> Live sin rearmar")
+                    _diag_upload()
+                    _remember_last(getattr(args, "machine_file", ""), _carry)
+                    for _ti in range(tabs.count()):            # ya armada → directo a Live
+                        if tabs.tabText(_ti) == "Live":
+                            tabs.setCurrentIndex(_ti); break
+                    _revalidate()
+                    return
+                if pending.get("path"):
+                    # La ventana se rearma con la máquina nueva: la configuración
+                    # sigue cargada y se abre directo Live (antes volvía vacía).
+                    pending["cfg"] = _carry
+                    pending["tab"] = "Live"
+                    pending["path"] = _remember_last(pending["path"], _carry) or pending["path"]
+
+        if not os.environ.get("WM_LEGACY_CONFIG"):
+            try:
+                from field_ui.builder import ConfigView
+                _cfg["view"] = ConfigView()
+                _cfg["view"].message.connect(_cfg_on_message)
+                try:      # si el motor web se cae, la vista se recarga sola = "se cerró y volvió"
+                    _cfg["view"].view.page().renderProcessTerminated.connect(
+                        lambda st_, code: _diag(f"WEBVIEW config renderer terminated status={st_} code={code}"))
+                except Exception:  # noqa: BLE001
+                    pass
+                # La pantalla nueva reemplaza rail + pestañas + botonera Qt (quedan ocultos
+                # como modelo interno de la adquisición).
+                for _w in (cfg_rail, cfg_tabs, btn_refresh, btn_next, btn_cloud, btn_savefile,
+                           btn_save, btn_apply):
+                    _w.hide()
+                cfg_ol.insertWidget(1, _cfg["view"], 1)
+                # El layout oculto (rail + pestañas) ya no reserva alto: todo para config.html.
+                for _i in range(cfg_ol.count()):
+                    if cfg_ol.itemAt(_i) is not None and cfg_ol.itemAt(_i).layout() is _cfg_body:
+                        cfg_ol.setStretch(_i, 0)
+                _start = _form_to_setup()
+                if (_start.machine.name or "") in _GENERIC_MACHINE:
+                    _start.machine.name = ""
+                _carry = pending.pop("cfg", None)
+                if _carry and _carry.get("setup"):
+                    # Rearme tras "Medir": la misma máquina sigue cargada.
+                    from core.remote_monitoring.config import setup_from_dict as _sfd0
+                    _cfg_send_init(_sfd0(_carry["setup"]), sid=_carry.get("sid"),
+                                   base=_carry.get("base"), unlocked=_cb_last(), step=_cb_last(), built=True)
+                    _built["ok"] = True
+                else:
+                    # Máquina NUEVA: los sensores los define el tren del Constructor. No
+                    # se arrastran los de la sesión anterior (salían BNC 21+ duplicados).
+                    _start.channels = []
+                    _start.layout = {}
+                    # El flujo arranca bloqueado: hay que construir el tren.
+                    _cfg_send_init(_start, unlocked=0, step=0, built=False)
+                # Subidas pendientes (sin internet) + aviso de versión nueva publicada en la web.
+                _cfg["timer"] = QtCore.QTimer(win)
+                _cfg["timer"].setInterval(120_000)
+                _cfg["timer"].timeout.connect(_cfg_retry_pending)
+                _cfg["timer"].start()
+                QtCore.QTimer.singleShot(15_000, _cfg_retry_pending)
+                _cfg["newer"] = QtCore.QTimer(win)
+                _cfg["newer"].setInterval(300_000)
+                _cfg["newer"].timeout.connect(_cfg_check_newer)
+                _cfg["newer"].start()
+            except Exception as _ce:  # noqa: BLE001
+                print("config.html no disponible — configuración Qt clásica:", _ce)
+                _cfg["view"] = None
+
+        # Dev: captura de la ventana para verificar la UI sin control de pantalla.
+        if os.environ.get("WM_DEV_SNAPSHOT"):
+            def _dev_snap():
+                try:
+                    tabs.setCurrentWidget(cfg_outer)
+                    if os.environ.get("WM_DEV_SIZES"):
+                        print("DEV_MIN win", win.minimumSizeHint().width(), win.minimumSizeHint().height())
+                        for _ti in range(tabs.count()):
+                            _mh = tabs.widget(_ti).minimumSizeHint()
+                            print("DEV_MIN tab", tabs.tabText(_ti), _mh.width(), _mh.height())
+                    if os.environ.get("WM_DEV_START"):
+                        QtCore.QTimer.singleShot(0, do_start)
+                    if os.environ.get("WM_DEV_TAB"):
+                        tabs.setCurrentIndex(int(os.environ["WM_DEV_TAB"]))
+                    if os.environ.get("WM_DEV_AN"):
+                        for _r in range(an_rail.count()):
+                            if an_rail.item(_r).text() == os.environ["WM_DEV_AN"]:
+                                an_rail.setCurrentRow(_r)
+                    if os.environ.get("WM_DEV_RESIZE"):
+                        _rw, _rh = (int(x) for x in os.environ["WM_DEV_RESIZE"].split("x"))
+                        win.showNormal(); win.setMinimumSize(1, 1); win.resize(_rw, _rh)
+                    if os.environ.get("WM_DEV_JS") and _cfg.get("view") is not None \
+                            and not pending.get("dev_js_done"):
+                        pending["dev_js_done"] = True        # solo en la 1ª ventana
+                        _cfg["view"].view.page().runJavaScript(os.environ["WM_DEV_JS"])
+                    if os.environ.get("WM_DEV_ACTION") and not pending.get("dev_act_done"):
+                        pending["dev_act_done"] = True       # p.ej. apply_measure (solo 1ª ventana)
+                        if os.environ["WM_DEV_ACTION"] == "do_apply":
+                            do_apply()
+                        else:
+                            _cfg_on_message({"wm": "action", "name": os.environ["WM_DEV_ACTION"],
+                                             "setup": _cfg.get("setup")})
+                    def _dev_save():
+                        try:
+                            win.grab().save(os.environ["WM_DEV_SNAPSHOT"]); print("DEV_SNAPSHOT saved")
+                        except RuntimeError:
+                            pass                       # ventana ya reemplazada
+                    QtCore.QTimer.singleShot(int(os.environ.get("WM_DEV_SNAP_DELAY", "2500")), _dev_save)
+                except Exception as _se:  # noqa: BLE001
+                    print("DEV_SNAPSHOT failed:", _se)
+            QtCore.QTimer.singleShot(6000, _dev_snap)
+
+        # Entrada de Config = Machine (paso 1 del flujo: identificar la máquina,
+        # después el Constructor arma el tren/sondas).
+        try:
+            cfg_tabs.setCurrentWidget(pg_machine)
+        except Exception:  # noqa: BLE001
+            pass
 
         # --- Monitoreo (adquisición + estado + tabular rápido, estilo web) ---
         from core.remote_monitoring.stream_source import channel_kind as _ckind
@@ -2306,10 +3523,27 @@ def main() -> int:
                                                      pending_count)
         ALARM_DEF = {"prox": (2.5, 4.0), "vel": (2.8, 4.5), "accel": (4.5, 7.1)}
 
+        # Alert / Danger CONFIGURADOS por canal (Configuration → Channel editor). Antes
+        # se usaban valores fijos por tipo de sensor y lo configurado no contaba.
+        _ch_limits = {}
+        try:
+            if getattr(args, "machine_file", ""):
+                from core.remote_monitoring.sim_machine import SimMachine as _SM
+                for _s in _SM.load(args.machine_file).sensors:
+                    if (_s.alarm or 0) > 0 or (_s.danger or 0) > 0:
+                        _ch_limits[_s.name] = (float(_s.alarm or 0), float(_s.danger or 0))
+        except Exception:  # noqa: BLE001
+            _ch_limits = {}
+
         def _alarm_for(c):
             if args.alarm or args.danger:
                 return args.alarm, args.danger
+            if c.name in _ch_limits:
+                return _ch_limits[c.name]
             return ALARM_DEF.get(_ckind(c), (0.0, 0.0))
+
+        from core.remote_monitoring import field_views as FV
+        _dn = FV.disp                      # etiqueta de pantalla: 1Y_D → 1YD
 
         def _amp3(eu0, fs, f1, kind, kph0=None, runout=None, band=(0.0, 0.0)):
             """Overall + 1X + 2X en la convención de la NORMA del sensor:
@@ -2360,7 +3594,7 @@ def main() -> int:
         # tira de estado (RPM · 1X · Estado · Ventana · Samples · Vectores · Guardados · Tamaño)
         strip = QtWidgets.QFrame(); strip.setObjectName("statStrip")
         # selector con # → el borde queda SOLO en el panel, no en cada celda (bug anterior)
-        strip.setStyleSheet(f"QFrame#statStrip {{ background:white; border:1px solid {LINE}; "
+        strip.setStyleSheet(f"QFrame#statStrip {{ background:{PANEL}; border:1px solid {LINE}; "
                             f"border-radius:10px; }}")
         sl = QtWidgets.QHBoxLayout(strip); sl.setContentsMargins(6, 8, 6, 8); sl.setSpacing(0)
         sv = {}
@@ -2369,13 +3603,13 @@ def main() -> int:
             w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
             v.setContentsMargins(18, 2, 18, 2); v.setSpacing(2)
             if not first:                                   # divisor sutil entre métricas
-                w.setStyleSheet("border-left:1px solid #eef2f7;")
+                w.setStyleSheet(f"border-left:1px solid {LINE};")
             lab = QtWidgets.QLabel(label)
             lab.setStyleSheet("border:none; color:#8a97ab; font-size:10px; font-weight:700;"
                               " letter-spacing:.06em;")
             val = QtWidgets.QLabel("—")
-            val.setStyleSheet(f"border:none; color:{NAVY}; font-size:18px; font-weight:800;"
-                              " font-family:'Consolas','SF Mono',monospace;")
+            val.setStyleSheet(f"border:none; color:{INK}; font-size:18px; font-weight:800;"
+                              " font-family:'IBM Plex Mono','IBM Plex Mono',monospace;")
             v.addWidget(lab); v.addWidget(val); sv[key] = val
             sl.addWidget(w)
         _cells = [("rpm", "RPM"), ("x1", "1X"), ("estado", "STATUS"), ("srate", "SAMPLING"),
@@ -2396,7 +3630,7 @@ def main() -> int:
         chk_runout = QtWidgets.QCheckBox("Compensar (restar runout)")
         chk_runout.setToolTip("Resta el vector de runout al 1X/2X en tabla, Bode y Polar. "
                               "El Direct NO se compensa (movimiento total, por norma).")
-        lbl_sr = QtWidgets.QLabel("— sin vector —"); lbl_sr.setStyleSheet("color:#64748b;font-weight:600;")
+        lbl_sr = QtWidgets.QLabel("— sin vector —"); lbl_sr.setStyleSheet("color:#8aa0b6;font-weight:600;")
         for _wq in (btn_sr_auto, btn_sr_live):
             _wq.setStyleSheet("QPushButton{background:#0ea5e9;color:white;border:none;font-weight:700;"
                               "padding:5px 13px;border-radius:6px;} QPushButton:hover{background:#0284c7;}")
@@ -2413,26 +3647,26 @@ def main() -> int:
         brg_cards = {}
         if _brg_groups:
             _blab = QtWidgets.QLabel("BEARINGS")
-            _blab.setStyleSheet("color:#5f77a3; font:700 10px 'Consolas',monospace;"
+            _blab.setStyleSheet("color:#5f77a3; font:700 10px 'IBM Plex Mono',monospace;"
                                 " letter-spacing:.14em;")
             _brow = QtWidgets.QHBoxLayout(); _brow.setSpacing(8)
             for _bn in _brg_groups:
                 _card = QtWidgets.QFrame(); _card.setObjectName("brgCard")
-                _card.setStyleSheet("QFrame#brgCard{background:white;border:1px solid %s;"
-                                    "border-left:3px solid #2fa36b;border-radius:10px;}" % LINE)
+                _card.setStyleSheet("QFrame#brgCard{background:%s;border:1px solid %s;"
+                                    "border-left:3px solid #27c08a;border-radius:10px;}" % (PANEL2, LINE))
                 _cv = QtWidgets.QVBoxLayout(_card)
                 _cv.setContentsMargins(12, 9, 12, 9); _cv.setSpacing(4)
                 _hh = QtWidgets.QHBoxLayout(); _hh.setSpacing(8)
                 _nm = QtWidgets.QLabel(f"Brg {_bn}")
-                _nm.setStyleSheet("border:none;color:#0b1f3a;font:800 13px 'Segoe UI';")
+                _nm.setStyleSheet("border:none;color:#e8f0f8;font:800 13px 'IBM Plex Sans';")
                 _zone = QtWidgets.QLabel("—"); _zone.setAlignment(QtCore.Qt.AlignCenter)
                 _zone.setStyleSheet("border:1px solid #bfe3cf;background:#e6f4ea;color:#166534;"
-                                    "border-radius:999px;padding:1px 9px;font:800 9px 'Segoe UI';")
+                                    "border-radius:999px;padding:1px 9px;font:800 9px 'IBM Plex Sans';")
                 _hh.addWidget(_nm); _hh.addStretch(1); _hh.addWidget(_zone)
                 _v1 = QtWidgets.QLabel("1X  —")
-                _v1.setStyleSheet("border:none;color:#274b7d;font:600 11px 'Consolas',monospace;")
+                _v1.setStyleSheet("border:none;color:#9db6cd;font:600 11px 'IBM Plex Mono',monospace;")
                 _v2 = QtWidgets.QLabel("Gap  —")
-                _v2.setStyleSheet("border:none;color:#8090a6;font:600 11px 'Consolas',monospace;")
+                _v2.setStyleSheet("border:none;color:#8090a6;font:600 11px 'IBM Plex Mono',monospace;")
                 _cv.addLayout(_hh); _cv.addWidget(_v1); _cv.addWidget(_v2)
                 _brow.addWidget(_card)
                 brg_cards[_bn] = {"zone": _zone, "v1": _v1, "v2": _v2, "card": _card}
@@ -2443,7 +3677,7 @@ def main() -> int:
 
         # (Start/Stop/Save/Upload/Delete live in the top toolbar)
         ctl = QtWidgets.QHBoxLayout()
-        lbl_disk = QtWidgets.QLabel("Disk: —"); lbl_disk.setStyleSheet("color:#64748b;")
+        lbl_disk = QtWidgets.QLabel("Disk: —"); lbl_disk.setStyleSheet("color:#8aa0b6;")
         ctl.addStretch(1); ctl.addWidget(lbl_disk)
         mon_l.addLayout(ctl)
         # tabular list — current values (fast)
@@ -2458,34 +3692,91 @@ def main() -> int:
         tblt.setFocusPolicy(QtCore.Qt.NoFocus)
         mon_l.addWidget(tblt, 1)
         mon_l.addWidget(QtWidgets.QLabel(
-            "<i style='color:#64748b'>Amplitudes by standard: displacement in pp (API 670 · "
+            "<i style='color:#8aa0b6'>Amplitudes by standard: displacement in pp (API 670 · "
             "ISO 7919), velocity/acceleration in RMS (ISO 20816).</i>"))
-        tabs.addTab(mon_w, "Monitoring")
+        # --- Área ANÁLISIS: todas las vistas de gráficos bajo UN tab "Análisis" con
+        #     rail lateral (mismo esquema que Live/Config). an_tabs = sub-pestañas;
+        #     su barra se oculta abajo y un rail las selecciona. ---
+        an_tabs = QtWidgets.QTabWidget()
+        an_tabs.addTab(mon_w, "Monitoring")
+
+        # --- Tendencias: varios canales, variable a elegir, Alert / Danger ---
+        trend_w = QtWidgets.QWidget(); trend_l = QtWidgets.QVBoxLayout(trend_w)
+        _trh = QtWidgets.QHBoxLayout()
+        _trh.addWidget(QtWidgets.QLabel("<b>Tendencias</b>"))
+        _trh.addStretch(1)
+        _trh.addWidget(QtWidgets.QLabel("Variable:"))
+        cb_tvar = QtWidgets.QComboBox()
+        for _k, _lbl in FV.TREND_VARS:
+            cb_tvar.addItem(_lbl, _k)
+        _trh.addWidget(cb_tvar)
+        _trh.addWidget(QtWidgets.QLabel("  Ventana:"))
+        cb_twin = QtWidgets.QComboBox(); cb_twin.addItems(["5 min", "30 min", "2 h", "Todo"])
+        cb_twin.setCurrentText("30 min"); _trh.addWidget(cb_twin)
+        chk_tlim = QtWidgets.QCheckBox("Alert / Danger"); chk_tlim.setChecked(True)
+        _trh.addWidget(chk_tlim)
+        trend_l.addLayout(_trh)
+        _trb = QtWidgets.QHBoxLayout(); trend_l.addLayout(_trb, 1)
+        lst_tch = QtWidgets.QListWidget(); lst_tch.setFixedWidth(170)
+        lst_tch.setStyleSheet("QListWidget{background:%s;border:1px solid %s;border-radius:8px;}" % (PANEL, LINE))
+        for (_ti, _tcc) in vib:
+            _itm = QtWidgets.QListWidgetItem(_dn(_tcc.name))
+            _itm.setData(QtCore.Qt.UserRole, _tcc.name)
+            _itm.setFlags(_itm.flags() | QtCore.Qt.ItemIsUserCheckable)
+            _itm.setCheckState(QtCore.Qt.Checked)
+            lst_tch.addItem(_itm)
+        _trb.addWidget(lst_tch)
+        gl_trend = pg.GraphicsLayoutWidget(); _trb.addWidget(gl_trend, 1)
+        p_trend = gl_trend.addPlot(axisItems={"bottom": pg.DateAxisItem(orientation="bottom")})
+        p_trend.showGrid(x=True, y=True, alpha=0.10)
+        p_trend.getAxis("left").enableAutoSIPrefix(False)
+        p_trend.addLegend(offset=(10, 10))
+        trend_curves = {}
+        trend_lim = {"al": pg.InfiniteLine(angle=0, pen=pg.mkPen("#e6b93f", width=1.2, style=QtCore.Qt.DashLine),
+                                           label="Alert {value:.2f}", labelOpts={"color": "#e6b93f", "position": 0.03}),
+                     "dg": pg.InfiniteLine(angle=0, pen=pg.mkPen("#ec4b52", width=1.2, style=QtCore.Qt.DashLine),
+                                           label="Danger {value:.2f}", labelOpts={"color": "#ec4b52", "position": 0.03})}
+        p_trend.addItem(trend_lim["al"]); p_trend.addItem(trend_lim["dg"])
+        trend_buf = {"t": [], "v": {}}                     # (compat: ya no se usa)
+        trend_tb = FV.TrendBuffer(warmup_s=4.0)
+        an_tabs.addTab(trend_w, "Trends")
 
         # --- Onda (ANÁLISIS: formas de onda + espectro) ---
         ond_w = QtWidgets.QWidget(); ond_l = QtWidgets.QVBoxLayout(ond_w)
         top = QtWidgets.QHBoxLayout()
-        top.addWidget(QtWidgets.QLabel("<b>Waveforms</b>"))
+        top.addWidget(QtWidgets.QLabel("<b>Forma de onda</b>"))
         top.addWidget(QtWidgets.QLabel(
-            "<i style='color:#64748b'>double-click a waveform = view it alone with its spectrum (FFT) · "
-            "double-click again = back to all</i>"))
-        top.addStretch(1); ond_l.addLayout(top)
+            "<i style='color:#8aa0b6'>arranca en el keyphasor (○) · doble clic = una sola con su "
+            "espectro</i>"))
+        top.addStretch(1)
+        top.addWidget(QtWidgets.QLabel("Vueltas:"))
+        cb_wrevs = QtWidgets.QComboBox(); cb_wrevs.addItems(["2", "4", "8", "16"])
+        cb_wrevs.setCurrentText("4"); top.addWidget(cb_wrevs)
+        top.addWidget(QtWidgets.QLabel("  Filtro:"))
+        cb_wfilt = QtWidgets.QComboBox(); cb_wfilt.addItems(FV.FILTERS)
+        cb_wfilt.setToolTip("Direct = banda de medición del canal (quita el ruido de alta frecuencia)\n"
+                            "1X / 2X = solo ese orden de la velocidad · Sin filtro = señal cruda")
+        top.addWidget(cb_wfilt)
+        ond_l.addLayout(top)
         gl = pg.GraphicsLayoutWidget(); ond_l.addWidget(gl, 1)
         gl.ci.setContentsMargins(2, 2, 2, 2); gl.ci.setSpacing(2)
         wave_curves = []; wave_plots = []; wave_stats = []; wave_pills = []; wave_kph = []
         for r, (i, c) in enumerate(vib):
-            p = gl.addPlot(row=r, col=0); p.showGrid(x=False, y=True, alpha=0.06)  # limpio, casi blanco
+            p = gl.addPlot(row=r, col=0); p.showGrid(x=True, y=True, alpha=0.10)
             col = SENSOR_COLORS.get(_ckind(c), CORN)
-            p.setLabel("left", c.name, color=col)
+            for _ax in ("left", "bottom"):
+                p.getAxis(_ax).enableAutoSIPrefix(False)     # sin "(x0.001)": unidades reales
+            p.setLabel("left", f"{_dn(c.name)}  ({(c.units or '').split()[0]})", color=col)
             p.getAxis("bottom").setStyle(showValues=(r == len(vib) - 1))
-            wave_curves.append(p.plot(pen=pg.mkPen(col, width=1.5)))
-            # Marcador de KEYPHASOR: punto ámbar sobre la onda en cada pulso once-per-rev
-            # (la referencia de fase, como el "Keyphasor dot" de Bently).
-            kphm = pg.ScatterPlotItem(size=9, symbol="t",
-                                      brush=pg.mkBrush(SENSOR_COLORS["keyphasor"]),
-                                      pen=pg.mkPen("w", width=1))
+            if r == len(vib) - 1:
+                p.setLabel("bottom", "Tiempo (ms)")
+            p.addLine(y=0, pen=pg.mkPen("#2b4866", width=1))
+            wave_curves.append(p.plot(pen=pg.mkPen(col, width=1.8)))
+            # KEYPHASOR estilo Bently: punto HUECO (blank) sobre la onda en cada vuelta.
+            kphm = pg.ScatterPlotItem(size=11, symbol="o", brush=pg.mkBrush(None),
+                                      pen=pg.mkPen("#f8fafc", width=2))
             p.addItem(kphm); wave_kph.append(kphm)
-            pill = pg.TextItem(c.name, color="w", anchor=(0, 0), fill=pg.mkBrush(col))
+            pill = pg.TextItem(_dn(c.name), color="w", anchor=(0, 0), fill=pg.mkBrush(col))
             p.addItem(pill); wave_pills.append(pill)
             stt = pg.TextItem("", color=MUTE, anchor=(1, 0)); p.addItem(stt); wave_stats.append(stt)
             wave_plots.append(p)
@@ -2507,7 +3798,7 @@ def main() -> int:
         spec_info = pg.TextItem("", color=NAVY, anchor=(1, 0)); p_spec.addItem(spec_info)
         # Cursor del espectro: mové el mouse y muestra "valor unidad @ CPM"
         spec_data = {}
-        spec_cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen("#334155", width=1))
+        spec_cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen("#9db6cd", width=1))
         spec_cur_txt = pg.TextItem("", color="#0F1E3D", anchor=(0, 1))
         p_spec.addItem(spec_cursor); p_spec.addItem(spec_cur_txt); spec_cursor.hide()
 
@@ -2524,7 +3815,123 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 pass
         p_spec.scene().sigMouseMoved.connect(_spec_mouse)
-        tabs.addTab(ond_w, "Waveform")
+        an_tabs.addTab(ond_w, "Waveform")
+
+        # --- Espectro: span por ÓRDENES de la velocidad real (10X por defecto) ---
+        spec_w = QtWidgets.QWidget(); spec_ly = QtWidgets.QVBoxLayout(spec_w)
+        _sph = QtWidgets.QHBoxLayout()
+        _sph.addWidget(QtWidgets.QLabel("<b>Espectro</b>"))
+        lbl_spec_info = QtWidgets.QLabel(""); lbl_spec_info.setStyleSheet("color:#8aa0b6;")
+        _sph.addWidget(lbl_spec_info)
+        _sph.addStretch(1); _sph.addWidget(QtWidgets.QLabel("Canal:"))
+        cb_spec_ch = QtWidgets.QComboBox()
+        for (_sci, _scc) in vib:
+            cb_spec_ch.addItem(_dn(_scc.name))
+        _sph.addWidget(cb_spec_ch)
+        _sph.addWidget(QtWidgets.QLabel("  Span:"))
+        cb_spec_span = QtWidgets.QComboBox(); cb_spec_span.addItems(FV.SPANS)
+        cb_spec_span.setToolTip("10X / 20X / 50X = múltiplos de la velocidad REAL (se ajusta solo)\n"
+                                "Fmax de Acquisition = el Fmax configurado para el tipo de sensor")
+        _sph.addWidget(cb_spec_span)
+        _sph.addWidget(QtWidgets.QLabel("  Eje:"))
+        cb_spec_unit = QtWidgets.QComboBox(); cb_spec_unit.addItems(["CPM", "Hz", "Órdenes"])
+        _sph.addWidget(cb_spec_unit)
+        spec_ly.addLayout(_sph)
+        _spb = QtWidgets.QHBoxLayout(); spec_ly.addLayout(_spb, 1)
+        gl_spec2 = pg.GraphicsLayoutWidget(); _spb.addWidget(gl_spec2, 1)
+        p_spec2 = gl_spec2.addPlot(); p_spec2.showGrid(x=True, y=True, alpha=0.10)
+        for _ax in ("left", "bottom"):
+            p_spec2.getAxis(_ax).enableAutoSIPrefix(False)
+        spec_curve2 = p_spec2.plot(pen=pg.mkPen(CORN, width=1.6), fillLevel=0,
+                                   brush=pg.mkBrush(52, 198, 232, 40))
+        _spec_ord = []
+        for _ko in range(1, 11):
+            _oln = pg.InfiniteLine(angle=90, pen=pg.mkPen(REDL if _ko == 1 else AMBER if _ko == 2 else "#3b5878",
+                                                          width=1, style=QtCore.Qt.DashLine))
+            _olb = pg.TextItem(f"{_ko}X", color=(REDL if _ko == 1 else AMBER if _ko == 2 else "#7d97b3"),
+                               anchor=(0.5, 1.0))
+            p_spec2.addItem(_oln); p_spec2.addItem(_olb); _spec_ord.append((_oln, _olb))
+        # tabla de órdenes a la derecha (1X..10X con amplitud)
+        tbl_ord = QtWidgets.QTableWidget(10, 2)
+        tbl_ord.setHorizontalHeaderLabels(["Orden", "Amplitud"])
+        tbl_ord.verticalHeader().setVisible(False); tbl_ord.setShowGrid(False)
+        tbl_ord.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        tbl_ord.setFixedWidth(220); tbl_ord.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        tbl_ord.setFocusPolicy(QtCore.Qt.NoFocus)
+        _spb.addWidget(tbl_ord)
+        an_tabs.addTab(spec_w, "Spectrum")
+
+        # --- Tabular (lista de puntos: gap/overall/1X/zona) ---
+        tabv_w = QtWidgets.QWidget(); tabv_l = QtWidgets.QVBoxLayout(tabv_w)
+        tabv_l.addWidget(QtWidgets.QLabel(
+            "<b>Tabular</b>  <span style='color:#8aa0b6'>lista de puntos · ISO 20816</span>"))
+        tblv = QtWidgets.QTableWidget(len(vib), 6)
+        tblv.setHorizontalHeaderLabels(["Sensor", "Gap", "Overall", "1X", "1X φ", "Zona"])
+        tblv.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        tblv.verticalHeader().setVisible(False); tblv.setShowGrid(False)
+        tblv.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection); tblv.setFocusPolicy(QtCore.Qt.NoFocus)
+        tabv_l.addWidget(tblv, 1); an_tabs.addTab(tabv_w, "Tabular")
+
+        # --- Full Spectrum (forward/reverse de un par X/Y por cojinete) ---
+        _fs_pairs = []            # (label, xi, yi, sx, sy)
+        _by_brg = {}
+        for (_fi, _fc) in vib:
+            if _ckind(_fc) not in ("prox", "vel", "accel"):
+                continue
+            _bn = _bearing_no(_fc.name) or 0
+            _nm = _fc.name.upper()
+            _d = _by_brg.setdefault(_bn, {})
+            if "X" in _nm and "x" not in _d:
+                _d["x"] = (_fi, _fc.sensitivity_mv_per_eu or 1.0)
+            elif "Y" in _nm and "y" not in _d:
+                _d["y"] = (_fi, _fc.sensitivity_mv_per_eu or 1.0)
+        for _bn in sorted(_by_brg):
+            _d = _by_brg[_bn]
+            if "x" in _d and "y" in _d:
+                _fs_pairs.append((f"Cojinete {_bn}", _d["x"][0], _d["y"][0], _d["x"][1], _d["y"][1]))
+        fspec_w = QtWidgets.QWidget(); fspec_l = QtWidgets.QVBoxLayout(fspec_w)
+        _fsh = QtWidgets.QHBoxLayout()
+        _fsh.addWidget(QtWidgets.QLabel(
+            "<b>Full Spectrum</b>  <span style='color:#8aa0b6'>forward (+) / reverse (−) · precesión</span>"))
+        _fsh.addStretch(1); _fsh.addWidget(QtWidgets.QLabel("Cojinete:"))
+        cb_fs = QtWidgets.QComboBox()
+        for _p in _fs_pairs:
+            cb_fs.addItem(_p[0])
+        _fsh.addWidget(cb_fs); fspec_l.addLayout(_fsh)
+        gl_fs = pg.GraphicsLayoutWidget(); fspec_l.addWidget(gl_fs, 1)
+        p_fs = gl_fs.addPlot(); p_fs.showGrid(x=True, y=True, alpha=0.12)
+        p_fs.setLabel("left", "amplitud"); p_fs.setLabel("bottom", "Frecuencia (CPM) · −reverse / +forward")
+        p_fs.addLine(x=0, pen=pg.mkPen("#3a4c66", width=1))
+        fs_curve = p_fs.plot(pen=pg.mkPen(GREEN, width=1.5))
+        an_tabs.addTab(fspec_w, "FullSpectrum")
+
+        # --- Deflexión del eje (ODS 1X: amplitud 1X por cojinete a lo largo del tren) ---
+        defl_w = QtWidgets.QWidget(); defl_l = QtWidgets.QVBoxLayout(defl_w)
+        defl_l.addWidget(QtWidgets.QLabel(
+            "<b>Deflexión del eje</b>  <span style='color:#8aa0b6'>amplitud 1X por cojinete (ODS)</span>"))
+        gl_defl = pg.GraphicsLayoutWidget(); defl_l.addWidget(gl_defl, 1)
+        p_defl = gl_defl.addPlot(); p_defl.showGrid(x=True, y=True, alpha=0.12)
+        p_defl.setLabel("left", "1X amp"); p_defl.setLabel("bottom", "cojinete (orden axial)")
+        defl_curve = p_defl.plot(pen=pg.mkPen(CORN, width=2), symbol="o", symbolSize=9,
+                                 symbolBrush=CORN)
+        an_tabs.addTab(defl_w, "Deflection")
+
+        # --- Waterfall (espectros apilados vs tiempo; acumula del canal seleccionado) ---
+        wf_w = QtWidgets.QWidget(); wf_l = QtWidgets.QVBoxLayout(wf_w)
+        _wfh = QtWidgets.QHBoxLayout()
+        _wfh.addWidget(QtWidgets.QLabel(
+            "<b>Waterfall</b>  <span style='color:#8aa0b6'>espectros apilados vs tiempo</span>"))
+        _wfh.addStretch(1); _wfh.addWidget(QtWidgets.QLabel("Canal:"))
+        cb_wf = QtWidgets.QComboBox()
+        for (_wi, _wc) in vib:
+            cb_wf.addItem(_wc.name)
+        _wfh.addWidget(cb_wf); wf_l.addLayout(_wfh)
+        gl_wf = pg.GraphicsLayoutWidget(); wf_l.addWidget(gl_wf, 1)
+        p_wf = gl_wf.addPlot(); p_wf.showGrid(x=False, y=False)
+        p_wf.setLabel("left", "tiempo →"); p_wf.setLabel("bottom", "Frecuencia (CPM)")
+        wf_curves = [p_wf.plot(pen=pg.mkPen(pg.intColor(_r, hues=16), width=1)) for _r in range(16)]
+        wf_buf = {"ch": -1, "spec": []}
+        an_tabs.addTab(wf_w, "Waterfall")
 
         onda_focus = {"i": None}    # None = todas; idx = solo esa onda
 
@@ -2573,29 +3980,60 @@ def main() -> int:
         orb_focus = {"k": None}
         if orb_ok:
             orb_w = QtWidgets.QWidget(); orb_l = QtWidgets.QVBoxLayout(orb_w)
-            orb_l.addWidget(QtWidgets.QLabel(
-                "<b>Orbits</b> <i style='color:#64748b'>— oriented to the probe angle "
-                "(Y=45°L · X=45°R) · double-click = view one · double-click again = back</i>"))
+            _oh = QtWidgets.QHBoxLayout()
+            _oh.addWidget(QtWidgets.QLabel("<b>Órbita</b>"))
+            _oh.addWidget(QtWidgets.QLabel(
+                "<i style='color:#8aa0b6'>vista desde el motor · sondas a su ángulo real · ○ = keyphasor · "
+                "doble clic = una sola</i>"))
+            _oh.addStretch(1)
+            _oh.addWidget(QtWidgets.QLabel("Filtro:"))
+            cb_ofilt = QtWidgets.QComboBox()
+            cb_ofilt.addItems(["Direct (promediada)", "1X", "2X", "Sin filtro"])
+            cb_ofilt.setToolTip("Direct promediada = una vuelta promedio sincronizada al keyphasor\n"
+                                "(quita el ruido y lo no síncrono) · 1X / 2X = solo ese orden (elipse)")
+            _oh.addWidget(cb_ofilt)
+            _oh.addWidget(QtWidgets.QLabel("  Vueltas:"))
+            cb_orevs = QtWidgets.QComboBox(); cb_orevs.addItems(["1", "4", "8"]); cb_orevs.setCurrentText("4")
+            _oh.addWidget(cb_orevs)
+            orb_l.addLayout(_oh)
             gl_orb = pg.GraphicsLayoutWidget(); orb_l.addWidget(gl_orb, 1)
-            gl_orb.ci.setContentsMargins(2, 2, 2, 2); gl_orb.ci.setSpacing(2)
+            gl_orb.ci.setContentsMargins(2, 2, 2, 2); gl_orb.ci.setSpacing(6)
             ncol = 2 if len(orb_pairs) > 1 else 1
+            _ring_pen = pg.mkPen("#24405c", width=1)
             for k, (brg, (yi, yc), (xi, xc)) in enumerate(orb_pairs):
                 p = gl_orb.addPlot(row=k // ncol, col=k % ncol)
-                p.setAspectLocked(True); p.showGrid(x=True, y=True, alpha=0.12)
+                p.setAspectLocked(True); p.showGrid(x=False, y=False)
                 p.hideAxis("left"); p.hideAxis("bottom"); p.setMenuEnabled(False)
-                p.addLine(x=0, pen=pg.mkPen("#e6ecf5")); p.addLine(y=0, pen=pg.mkPen("#e6ecf5"))
+                p.setMouseEnabled(x=False, y=False)
+                aY = _mo.radians(_probe_angle(yc.name)); aX = _mo.radians(_probe_angle(xc.name))
                 it = dict(
-                    p=p, yi=yi, xi=xi, yc=yc, xc=xc, brg=brg,
-                    aY=_mo.radians(_probe_angle(yc.name)), aX=_mo.radians(_probe_angle(xc.name)),
-                    curve=p.plot(pen=pg.mkPen(CORN, width=1.7)),
+                    p=p, yi=yi, xi=xi, yc=yc, xc=xc, brg=brg, aY=aY, aX=aX,
+                    rings=[p.plot(pen=_ring_pen) for _ in range(4)],
+                    ax_y=p.plot(pen=pg.mkPen("#3b5878", width=1, style=QtCore.Qt.DashLine)),
+                    ax_x=p.plot(pen=pg.mkPen("#3b5878", width=1, style=QtCore.Qt.DashLine)),
+                    ax_v=p.plot(pen=pg.mkPen("#2b4866", width=1)),
+                    lbl_y=pg.TextItem(f"{_dn(yc.name)} 45°L", color="#9db6cd", anchor=(0.5, 1.0)),
+                    lbl_x=pg.TextItem(f"{_dn(xc.name)} 45°R", color="#9db6cd", anchor=(0.5, 1.0)),
+                    lbl_tdc=pg.TextItem("0° TDC", color="#5f77a3", anchor=(0.5, 1.0)),
+                    lbl_scale=pg.TextItem("", color="#7d97b3", anchor=(0, 0)),
+                    rot=p.plot(pen=pg.mkPen("#7d97b3", width=1.6)),
+                    rot_head=p.plot(pen=None, symbol="t", symbolSize=10, symbolBrush="#7d97b3",
+                                    symbolPen=None),
+                    lbl_rot=pg.TextItem("", color="#7d97b3", anchor=(0, 0.5)),
+                    ghosts=[p.plot(pen=pg.mkPen(52, 198, 232, 60, width=1)) for _ in range(8)],
+                    curve=p.plot(pen=pg.mkPen(CORN, width=2.2)),
                     smax=p.plot(pen=pg.mkPen(REDL, width=1.1, style=QtCore.Qt.DashLine)),
-                    smax_txt=pg.TextItem("", color=REDL, anchor=(0.5, 1.2)),
-                    kph=p.plot(pen=None, symbol="o", symbolBrush=KPH, symbolSize=7, symbolPen=pg.mkPen("w", width=1)),
-                    kph1=p.plot(pen=None, symbol="o", symbolBrush=REDL, symbolSize=12, symbolPen=pg.mkPen("w", width=2)),
-                    pill=pg.TextItem(f"Bearing {brg}", color="w", anchor=(0, 0), fill=pg.mkBrush(NAVY)))
-                p.addItem(it["smax_txt"]); p.addItem(it["pill"])
+                    smax_txt=pg.TextItem("", color=REDL, anchor=(0, 1)),
+                    kph=p.plot(pen=None, symbol="o", symbolBrush=None, symbolSize=9,
+                               symbolPen=pg.mkPen("#f8fafc", width=1.2)),
+                    kph1=p.plot(pen=None, symbol="o", symbolBrush=None, symbolSize=14,
+                                symbolPen=pg.mkPen("#f8fafc", width=2.4)),
+                    pill=pg.TextItem(f"Cojinete {brg}", color="w", anchor=(0, 0), fill=pg.mkBrush(NAVY)),
+                    info=pg.TextItem("", color="#cfe0f2", anchor=(1, 0)))
+                for _k in ("lbl_y", "lbl_x", "lbl_tdc", "lbl_scale", "lbl_rot", "smax_txt", "pill", "info"):
+                    p.addItem(it[_k])
                 orb_items.append(it)
-            tabs.addTab(orb_w, "Orbit")
+            an_tabs.addTab(orb_w, "Orbit")
 
             def _apply_orb_focus():
                 fk = orb_focus["k"]
@@ -2641,7 +4079,7 @@ def main() -> int:
         # --- Bode (grilla por canal: amplitud 1X vs rpm; doble clic = uno + cursor) ---
         bode_w = QtWidgets.QWidget(); bode_l = QtWidgets.QVBoxLayout(bode_w)
         bode_l.addWidget(QtWidgets.QLabel(
-            "<b>Bode</b> <i style='color:#64748b'>— 1X amplitude vs rpm per channel (fills during run-up) · "
+            "<b>Bode</b> <i style='color:#8aa0b6'>— 1X amplitude vs rpm per channel (fills during run-up) · "
             "double-click = view one · move the mouse = amplitude/phase/rpm</i>"))
         gl_bode = pg.GraphicsLayoutWidget(); bode_l.addWidget(gl_bode, 1)
         lbl_bode_hint = QtWidgets.QLabel("◷ Sin datos de velocidad — hacé un ARRANQUE (run-up) "
@@ -2651,7 +4089,7 @@ def main() -> int:
         bode_l.addWidget(lbl_bode_hint)
         lbl_bode_comp = QtWidgets.QLabel("● COMPENSADO (runout restado)")
         lbl_bode_comp.setAlignment(QtCore.Qt.AlignCenter)
-        lbl_bode_comp.setStyleSheet("color:#166534;font-weight:800;padding:2px;")
+        lbl_bode_comp.setStyleSheet("color:#34d399;font-weight:800;padding:2px;")
         lbl_bode_comp.setVisible(False); bode_l.addWidget(lbl_bode_comp)
         gl_bode.ci.setContentsMargins(2, 2, 2, 2); gl_bode.ci.setSpacing(2)
         bode_cells = []; bode_focus = {"k": None}; _ncb = 2 if len(vib) > 1 else 1
@@ -2665,12 +4103,12 @@ def main() -> int:
             php.invertY(True)                     # fase-lag hacia arriba; rango auto (unwrap)
             php.setMaximumHeight(170)
             pill = pg.TextItem(c.name, color="w", anchor=(0, 0), fill=pg.mkBrush(col)); php.addItem(pill)
-            curp = pg.InfiniteLine(angle=90, pen=pg.mkPen("#334155", width=1)); php.addItem(curp); curp.hide()
+            curp = pg.InfiniteLine(angle=90, pen=pg.mkPen("#9db6cd", width=1)); php.addItem(curp); curp.hide()
             # AMPLITUD abajo — eje X compartido con la fase de arriba
             p = gl_bode.addPlot(row=2 * rr_ + 1, col=cc_)
             p.showGrid(x=True, y=True, alpha=0.12); p.setLabel("left", f"1X {c.units}"); p.setLabel("bottom", "RPM")
             p.setXLink(php)
-            cur = pg.InfiniteLine(angle=90, pen=pg.mkPen("#334155", width=1)); p.addItem(cur); cur.hide()
+            cur = pg.InfiniteLine(angle=90, pen=pg.mkPen("#9db6cd", width=1)); p.addItem(cur); cur.hide()
             txt = pg.TextItem("", color="#1e3a8a", anchor=(0, 1),
                               fill=pg.mkBrush(255, 255, 255, 220)); p.addItem(txt)
             hov_dot = pg.ScatterPlotItem(size=11, brush=pg.mkBrush("#2563eb"), pen=pg.mkPen("w", width=1.5))
@@ -2682,7 +4120,7 @@ def main() -> int:
                 amp=p.plot(pen=pg.mkPen(col, width=1.8)),      # línea limpia, sin puntos
                 pha=php.plot(pen=pg.mkPen(col, width=1.8)),     # fase unwrap = línea continua
                 hov_dot=hov_dot, hov_dotp=hov_dotp, pill=pill))
-        tabs.addTab(bode_w, "Bode")
+        an_tabs.addTab(bode_w, "Bode")
 
         def _bode_apply():
             fk = bode_focus["k"]
@@ -2738,10 +4176,10 @@ def main() -> int:
         ptop.addWidget(QtWidgets.QLabel("<b>Polar</b>"))
         # El sentido de giro NO se cambia acá: viene de la config de la máquina (cb_rot).
         lbl_pol_rot = QtWidgets.QLabel("Rotation: —")
-        lbl_pol_rot.setStyleSheet("color:#166534; font-weight:700;")
+        lbl_pol_rot.setStyleSheet("color:#34d399; font-weight:700;")
         ptop.addWidget(lbl_pol_rot)
         ptop.addWidget(QtWidgets.QLabel(
-            "<i style='color:#64748b'>0° = probe angle · phase AGAINST rotation · "
+            "<i style='color:#8aa0b6'>0° = probe angle · phase AGAINST rotation · "
             "sentido de giro = config de la máquina · double-click = full polar</i>"))
         ptop.addStretch(1); pol_l.addLayout(ptop)
         gl_pol = pg.GraphicsLayoutWidget(); pol_l.addWidget(gl_pol, 1)
@@ -2752,7 +4190,7 @@ def main() -> int:
         pol_l.addWidget(lbl_pol_hint)
         lbl_pol_comp = QtWidgets.QLabel("● COMPENSADO (runout restado)")
         lbl_pol_comp.setAlignment(QtCore.Qt.AlignCenter)
-        lbl_pol_comp.setStyleSheet("color:#166534;font-weight:800;padding:2px;")
+        lbl_pol_comp.setStyleSheet("color:#34d399;font-weight:800;padding:2px;")
         lbl_pol_comp.setVisible(False); pol_l.addWidget(lbl_pol_comp)
         gl_pol.ci.setContentsMargins(2, 2, 2, 2); gl_pol.ci.setSpacing(2)
         pol_cells = []; pol_focus = {"k": None}
@@ -2783,7 +4221,7 @@ def main() -> int:
             p.addItem(ncrit); p.addItem(op)
             ncrit_txt = pg.TextItem("", color=REDL, anchor=(0, 0.5)); p.addItem(ncrit_txt)
             box = pg.TextItem("", color=NAVY, anchor=(0, 1)); p.addItem(box); box.setPos(-1.3, -1.1)
-            rpm_lbls = [pg.TextItem("", color="#64748b", anchor=(0.5, 0.5)) for _ in range(8)]
+            rpm_lbls = [pg.TextItem("", color="#8aa0b6", anchor=(0.5, 0.5)) for _ in range(8)]
             for t in rpm_lbls:
                 p.addItem(t)
             arc = p.plot(pen=pg.mkPen("#5b6b86", width=2.0))     # arco de giro (visible pero prolijo)
@@ -2796,7 +4234,7 @@ def main() -> int:
                                   ncrit=ncrit, op=op, ncrit_txt=ncrit_txt, box=box, rpm_lbls=rpm_lbls,
                                   pa=pa, deg_items=deg_items, arc=arc, arw=arw,
                                   hov_dot=hov_dot, hov_txt=hov_txt, pdata=None))
-        tabs.addTab(pol_w, "Polar")
+        an_tabs.addTab(pol_w, "Polar")
         _grid_focus(pol_cells, pol_focus, gl_pol)
 
         def _polar_mouse(pos):
@@ -2840,7 +4278,7 @@ def main() -> int:
         # --- Cascada (grilla por canal: espectros apilados; doble clic = uno solo) ---
         casc_w = QtWidgets.QWidget(); casc_l = QtWidgets.QVBoxLayout(casc_w)
         casc_l.addWidget(QtWidgets.QLabel(
-            "<b>Cascade</b> <i style='color:#64748b'>— spectra stacked by rpm per channel (run-up) · "
+            "<b>Cascade</b> <i style='color:#8aa0b6'>— spectra stacked by rpm per channel (run-up) · "
             "double-click = view one</i>"))
         gl_casc = pg.GraphicsLayoutWidget(); casc_l.addWidget(gl_casc, 1)
         gl_casc.ci.setContentsMargins(2, 2, 2, 2); gl_casc.ci.setSpacing(2)
@@ -2852,7 +4290,7 @@ def main() -> int:
             pill = pg.TextItem(c.name, color="w", anchor=(0, 0), fill=pg.mkBrush(col)); p.addItem(pill)
             casc_cells.append(dict(p=p, name=c.name, pill=pill,
                                    curves=[p.plot(pen=pg.mkPen(col, width=0.8)) for _ in range(_NCC)]))
-        tabs.addTab(casc_w, "Cascade")
+        an_tabs.addTab(casc_w, "Cascade")
         _grid_focus(casc_cells, casc_focus, gl_casc)
 
         # --- Shaft Centerline (posición del muñón en el cojinete vs rpm) — estilo web ---
@@ -2866,7 +4304,7 @@ def main() -> int:
         if orb_ok:
             scl_w = QtWidgets.QWidget(); scl_l = QtWidgets.QVBoxLayout(scl_w)
             scl_l.addWidget(QtWidgets.QLabel(
-                "<b>Shaft Centerline</b> <i style='color:#64748b'>— journal position within the bearing "
+                "<b>Shaft Centerline</b> <i style='color:#8aa0b6'>— journal position within the bearing "
                 "clearance as speed changes. Track colored by rpm · REST = at rest (bottom) · "
                 "large dot = current.</i>"))
             gl_scl = pg.GraphicsLayoutWidget(); scl_l.addWidget(gl_scl, 1)
@@ -2901,7 +4339,7 @@ def main() -> int:
                     aY=_mo.radians(_probe_angle(yc.name)), aX=_mo.radians(_probe_angle(xc.name)),
                     segs=[], cur=cur, hov_dot=hov_dot, hov_txt=hov_txt, pdata=None))
                 scl_track[brg] = {}
-            tabs.addTab(scl_w, "Shaft Centerline")
+            an_tabs.addTab(scl_w, "Shaft Centerline")
 
             def _scl_mouse(pos):
                 """Hover: muestra rpm + posición del muñón (mil) del punto más cercano."""
@@ -2942,7 +4380,52 @@ def main() -> int:
         diag_txt = QtWidgets.QTextEdit(); diag_txt.setReadOnly(True)
         diag_l.addWidget(diag_txt, 1)
         diag_state = {"html": ""}
-        tabs.addTab(diag_w, "Diagnostics")
+
+        # --- Envolver an_tabs con rail lateral y agregarlo como UN tab "Análisis"
+        #     (mismo esquema de barra lateral que Live/Config). ---
+        an_tabs.addTab(diag_w, "Diagnostics")      # Diagnóstico va DENTRO de Análisis
+        an_tabs.tabBar().hide()
+        an_rail = QtWidgets.QListWidget(); an_rail.setObjectName("cfgRail")
+        an_rail.setFixedWidth(182); an_rail.setFocusPolicy(QtCore.Qt.NoFocus)
+        an_rail.setStyleSheet(
+            "QListWidget#cfgRail{background:#0e1823;border:1px solid %s;border-radius:10px;"
+            "padding:6px;outline:0;}"
+            "QListWidget#cfgRail::item{padding:12px 13px;border-radius:8px;color:%s;"
+            "font-weight:600;font-size:13px;margin:2px 1px;}"
+            "QListWidget#cfgRail::item:selected{background:%s;color:%s;"
+            "border-left:3px solid %s;padding-left:10px;}" % (LINE, MUTE, PANEL2, INK, CORN))
+        _AN_LABELS = {"Monitoring": "Monitoreo", "Tabular": "Tabular", "Trends": "Tendencias",
+                      "Waveform": "Forma de onda", "Spectrum": "Espectro", "FullSpectrum": "Full Spectrum",
+                      "Orbit": "Órbita", "Deflection": "Deflexión del eje",
+                      "Shaft Centerline": "Shaft Centerline", "Bode": "Bode", "Polar": "Polar",
+                      "Waterfall": "Waterfall", "Cascade": "Cascada", "Diagnostics": "Diagnóstico"}
+        # Orden del rail = MISMO que el rail de Live (estable → transientes → diagnóstico).
+        # "Tabular" ya no va: duplicaba la tabla de Monitoreo (que es la completa).
+        _AN_ORDER = ["Monitoring", "Trends", "Waveform", "Spectrum", "FullSpectrum",
+                     "Orbit", "Deflection", "Shaft Centerline", "Bode", "Polar", "Waterfall",
+                     "Cascade", "Diagnostics"]
+        _an_idx = []            # fila del rail -> índice en an_tabs (en el orden de Live)
+        for _tt in _AN_ORDER:
+            for _j in range(an_tabs.count()):
+                if an_tabs.tabText(_j) == _tt:
+                    _an_idx.append(_j); an_rail.addItem(_AN_LABELS.get(_tt, _tt)); break
+
+        def _an_row_to_tab(_r):
+            if 0 <= _r < len(_an_idx):
+                an_tabs.setCurrentIndex(_an_idx[_r])
+
+        def _an_tab_to_row(_i):
+            if _i in _an_idx:
+                an_rail.blockSignals(True); an_rail.setCurrentRow(_an_idx.index(_i)); an_rail.blockSignals(False)
+        an_rail.currentRowChanged.connect(_an_row_to_tab)
+        an_tabs.currentChanged.connect(_an_tab_to_row)
+        an_rail.setCurrentRow(0)
+        if _an_idx:
+            an_tabs.setCurrentIndex(_an_idx[0])
+        an_outer = QtWidgets.QWidget(); _anl = QtWidgets.QHBoxLayout(an_outer)
+        _anl.setContentsMargins(0, 0, 0, 0); _anl.setSpacing(12)
+        _anl.addWidget(an_rail); _anl.addWidget(an_tabs, 1)
+        tabs.addTab(an_outer, "Análisis")
 
         lbl_rpm = QtWidgets.QLabel("RPM: —"); lbl_state = QtWidgets.QLabel("stopped")
         lbl_rec = QtWidgets.QLabel("")
@@ -3015,7 +4498,7 @@ def main() -> int:
             rec_state["runout"] = ro; rec_state["runout_rpm"] = float(rpm)
             act_runout.setChecked(True)
             lbl_sr.setText(f"✓ runout {len(ro)} canales @ {rpm:.0f} rpm (en vivo)")
-            lbl_sr.setStyleSheet("color:#166534;font-weight:700;")
+            lbl_sr.setStyleSheet("color:#34d399;font-weight:700;")
             QtWidgets.QMessageBox.information(win, "Slow-roll",
                 f"Runout capturado @ {rpm:.0f} rpm ({len(ro)} canales).\n"
                 "Compensación ACTIVADA (1X/2X en tabla, Bode y Polar).")
@@ -3079,7 +4562,7 @@ def main() -> int:
             rec_state["runout"] = ro; rec_state["runout_rpm"] = float(thr)
             act_runout.setChecked(True)
             lbl_sr.setText(f"✓ runout {len(ro)} canales @ ≤{thr:.0f} rpm (auto)")
-            lbl_sr.setStyleSheet("color:#166534;font-weight:700;")
+            lbl_sr.setStyleSheet("color:#34d399;font-weight:700;")
             QtWidgets.QMessageBox.information(win, "Slow-roll auto",
                 f"Runout aplicado ({len(ro)} canales de proximidad) @ giro lento ≤ {thr:.0f} rpm.\n"
                 "Compensación ACTIVADA (Bode, Polar, tabla).")
@@ -3114,7 +4597,7 @@ def main() -> int:
                                                    value=float(snap[_pi].mean()), **_base))
                 n = _lr.ingest_batch(rds)
                 sb_rec.setText(f"↑ Nube {n}" if n > 0 else "Nube ✕ sin conexión")
-                sb_rec.setStyleSheet("color:%s;padding:2px 10px;font-family:'Consolas',monospace;"
+                sb_rec.setStyleSheet("color:%s;padding:2px 10px;font-family:'IBM Plex Mono',monospace;"
                                      "font-size:11px;font-weight:700;"
                                      % ("#8fc3ef" if n > 0 else "#ff8a8a"))
             except Exception:  # noqa: BLE001
@@ -3163,6 +4646,25 @@ def main() -> int:
             lbl_rpm.setText((f"RPM: {rpm:.0f}" + (" (revisión)" if _rp is not None else ""))
                             if rpm else ("RPM: — (revisión)" if _rp is not None else "RPM: —"))
             f1 = (rpm / 60.0) if rpm else None
+            # --- Acumular Tendencias POR CANAL (Direct, 1X, fase, 2X, gap, rpm) ~cada 2 s,
+            #     SIEMPRE (no solo con la vista abierta). Sin el arranque (pico falso). ---
+            rec_state["tr_n"] = rec_state.get("tr_n", 0) + 1
+            if rec_state["tr_n"] % 22 == 0 and _rp is None:
+                import time as _time
+                _pc = {}
+                _kpt = snap[kph_glob] if kph_glob is not None else None
+                for (_i2, _c2) in vib[:12]:
+                    try:
+                        _eu = snap[_i2] * 1000.0 / (_c2.sensitivity_mv_per_eu or 1.0)
+                        _ov2, _a12, _p12, _a22, _p22 = _amp3(_eu - _eu.mean(), fs, f1, _ckind(_c2), kph0=_kpt,
+                                                             runout=_ro_for(_c2.name), band=_band_for(_c2))
+                        _pc[_c2.name] = {"direct": _ov2, "a1": _a12 if f1 else float("nan"),
+                                         "p1": float(int(round(_p12)) % 360) if f1 else float("nan"),
+                                         "a2": _a22 if f1 else float("nan"),
+                                         "gap": float(snap[_i2].mean()), "rpm": float(rpm or 0.0)}
+                    except Exception:  # noqa: BLE001
+                        pass
+                trend_tb.add(_time.time(), _pc)
             # Monitoreo en línea (Fase 2): publica lecturas ~cada 5 s, corra cual corra la pestaña
             if _rp is None and rec_state.get("online") and act_stop.isEnabled():
                 rec_state["pub_n"] = rec_state.get("pub_n", 0) + 1
@@ -3197,7 +4699,66 @@ def main() -> int:
                         cx = dX * _mo.sin(it["aX"]) + dY * _mo.sin(it["aY"])
                         cy = dX * _mo.cos(it["aX"]) + dY * _mo.cos(it["aY"]) - clr * 0.9
                         scl_track[brg][bk] = (cx, cy)
+            # Vista activa: si el tab principal es "Análisis", la vista real es la
+            # sub-pestaña (Monitoring/Waveform/Orbit/...). Así los chequeos de abajo
+            # (cur == "Monitoring", etc.) siguen igual sin re-cablear update().
             cur = tabs.tabText(tabs.currentIndex())
+            if cur == "Análisis":
+                cur = an_tabs.tabText(an_tabs.currentIndex())
+            if cur == "Live" and live_skin is not None:
+                # Piel HTML embebida: arma el payload desde los MISMOS datos reales
+                # (ondas, overall, zona ISO, rpm) y lo empuja a la vista Monitoreo.
+                try:
+                    _kp0 = snap[kph_glob] if kph_glob is not None else None
+                    _chs = []
+                    _bagg = {}
+                    for (i, c) in vib[:8]:            # hasta 8 lanes en el scope
+                        eu = snap[i] * 1000.0 / (c.sensitivity_mv_per_eu or 1.0)
+                        eu0 = eu - eu.mean()
+                        ov, a1, p1, a2, p2 = _amp3(eu0, fs, f1, _ckind(c), kph0=_kp0,
+                                                   runout=_ro_for(c.name), band=_band_for(c))
+                        al, dg = _alarm_for(c)
+                        if dg and ov >= dg:
+                            sev, cls = 2, "vd"
+                        elif al and ov >= al:
+                            sev, cls = 1, "vc"
+                        else:
+                            sev, cls = 0, "va"
+                        s = eu0
+                        if s.size > 160:
+                            s = s[np.linspace(0, s.size - 1, 160).astype(int)]
+                        pk = float(np.max(np.abs(s))) or 1.0
+                        _chs.append({"name": _dn(c.name), "sub": SENSOR_LABELS.get(_ckind(c), ""),
+                                     "cls": cls, "val": f"{ov:.3g}", "unit": c.units,
+                                     "samples": [round(float(v / pk), 3) for v in s],
+                                     # tarjeta del punto (Live): valores + mini tendencia
+                                     "bn": _bearing_no(c.name) or 0, "kind": _ckind(c),
+                                     "direct": round(float(ov), 4),
+                                     "a1": round(float(a1), 4) if f1 else None,
+                                     "p1": int(round(float(p1))) % 360 if f1 else None,
+                                     "a2": round(float(a2), 4) if f1 else None,
+                                     "gap": round(float(snap[i].mean()), 3),
+                                     "alarm": float(al or 0), "danger": float(dg or 0),
+                                     "spark": [round(v, 4) for v in trend_tb.last(c.name, "direct", 180)
+                                               if v == v]})
+                        _bn = _bearing_no(c.name) or 1
+                        g = _bagg.setdefault(_bn, {"sev": 0, "amp": -1.0, "unit": c.units})
+                        g["sev"] = max(g["sev"], sev)
+                        if a1 >= g["amp"]:
+                            g["amp"] = a1
+                            g["unit"] = c.units
+                    _zmap = {0: ("A", "a"), 1: ("C", "c"), 2: ("D", "d")}
+                    _brs = []
+                    for _bn in sorted(_bagg):
+                        g = _bagg[_bn]
+                        z, zc = _zmap[g["sev"]]
+                        _brs.append({"zone": z, "zcls": zc, "cls": "v" + zc,
+                                     "name": f"Cojinete {_bn}", "sub": "",
+                                     "val": f"{g['amp']:.3g}" if g["amp"] >= 0 else "—",
+                                     "unit": g["unit"]})
+                    live_skin.push({"rpm": rpm or 0, "channels": _chs, "bearings": _brs})
+                except Exception:  # noqa: BLE001
+                    pass
             if cur == "Monitoring":
                 # global state (steady/run-up/coast-down) from rpm variation
                 prev = rec_state.get("prev_rpm")
@@ -3222,7 +4783,7 @@ def main() -> int:
                 sv["estado"].setText(estado_g)
                 sv["estado"].setStyleSheet(
                     "border:none; font-size:18px; font-weight:800;"
-                    " font-family:'Consolas','SF Mono',monospace; color:"
+                    " font-family:'IBM Plex Mono','IBM Plex Mono',monospace; color:"
                     + ("#16a34a" if estado_g == "Steady" else "#b45309"))
                 sv["srate"].setText(f"{fs/1000:.1f} kS/s" if fs >= 1000 else f"{fs:.0f} S/s")
                 sv["vent"].setText(f"{snap.shape[1] / fs:.1f} s")
@@ -3247,7 +4808,7 @@ def main() -> int:
                     elif al and ov >= al:
                         estado, bgc, fgc = "ALERT", "#fdf0d5", "#92400e"
                     else:
-                        estado, bgc, fgc = "OK", "#e6f4ea", "#166534"
+                        estado, bgc, fgc = "OK", "#e6f4ea", "#34d399"
                     # agregado por cojinete (peor severidad + mayor 1X + gap) para el panel
                     _bn = _bearing_no(c.name) or 1
                     _ag = _brg_live.setdefault(_bn, {"amp": -1.0, "ph": 0.0, "gap": gapv,
@@ -3257,8 +4818,8 @@ def main() -> int:
                     _ag["gap"] = gapv
                     if a1 >= _ag["amp"]:
                         _ag["amp"] = a1; _ag["ph"] = p1; _ag["unit"] = c.units
-                    _ph = (lambda v: f"{v:.0f}°") if f1 else (lambda v: "—")  # sin giro → sin fase
-                    vals = [c.name, f"{gapv:.2f} V", f"{ov:.3g} {c.units}",
+                    _ph = (lambda v: f"{int(round(v)) % 360}°") if f1 else (lambda v: "—")  # sin giro → sin fase
+                    vals = [_dn(c.name), f"{gapv:.2f} V", f"{ov:.3g} {c.units}",
                             f"{a1:.3g}" if f1 else "—", _ph(p1),
                             f"{a2:.3g}" if f1 else "—", _ph(p2),
                             f"{al:g}", f"{dg:g}", estado]
@@ -3277,7 +4838,7 @@ def main() -> int:
                             it.setTextAlignment(QtCore.Qt.AlignCenter)
                         tblt.setItem(r, cc, it)
                 # panel de cojinetes (System1): zona ISO + 1X amp/fase + gap, en vivo
-                _ZC = [("ISO A", "#e6f4ea", "#166534", "#2fa36b"),
+                _ZC = [("ISO A", "#e6f4ea", "#34d399", "#2fa36b"),
                        ("ISO B", "#fdf0d5", "#92400e", "#e08a1e"),
                        ("ISO D", "#fde2e2", "#991b1b", "#c0392b")]
                 for _bn, _cd in brg_cards.items():
@@ -3285,16 +4846,16 @@ def main() -> int:
                     if not _ag:
                         continue
                     _z, _bgc, _fgc, _brc = _ZC[_ag["sev"]]
-                    _cd["v1"].setText(f"1X  {_ag['amp']:.3g} {_ag['unit']} ∠ {_ag['ph']:.0f}°"
+                    _cd["v1"].setText(f"1X  {_ag['amp']:.3g} {_ag['unit']} ∠ {int(round(_ag['ph'])) % 360}°"
                                       if f1 else f"1X  {_ag['amp']:.3g} {_ag['unit']} ∠ —")
                     _cd["v2"].setText(f"Gap  {_ag['gap']:.2f} V")
                     _cd["zone"].setText(_z)
                     _cd["zone"].setStyleSheet(
                         f"border:1px solid {_brc};background:{_bgc};color:{_fgc};"
-                        "border-radius:999px;padding:1px 9px;font:800 9px 'Segoe UI';")
+                        "border-radius:999px;padding:1px 9px;font:800 9px 'IBM Plex Sans';")
                     _cd["card"].setStyleSheet(
-                        "QFrame#brgCard{background:white;border:1px solid %s;"
-                        "border-left:3px solid %s;border-radius:10px;}" % (LINE, _brc))
+                        "QFrame#brgCard{background:%s;border:1px solid %s;"
+                        "border-left:3px solid %s;border-radius:10px;}" % (PANEL2, LINE, _brc))
                 # barra de estado (System1): rec · fs · Fmax · alarma
                 # (en modo online, sb_rec lo maneja el publicador de nube → no lo pisamos)
                 _s2 = rec_state.get("session")
@@ -3302,11 +4863,11 @@ def main() -> int:
                     pass
                 elif _s2 is not None and getattr(_s2, "open", False):
                     sb_rec.setText(f"● Rec {_s2.status.duration_s:.0f}s · {_s2.status.size_mb:.1f} MB")
-                    sb_rec.setStyleSheet("color:#7ff0bd;padding:2px 10px;font-family:'Consolas',"
+                    sb_rec.setStyleSheet("color:#7ff0bd;padding:2px 10px;font-family:'IBM Plex Mono',"
                                          "monospace;font-size:11px;font-weight:700;")
                 else:
                     sb_rec.setText("Rec idle")
-                    sb_rec.setStyleSheet("color:#9fb4d8;padding:2px 10px;font-family:'Consolas',"
+                    sb_rec.setStyleSheet("color:#9fb4d8;padding:2px 10px;font-family:'IBM Plex Mono',"
                                          "monospace;font-size:11px;font-weight:600;")
                 sb_fs.setText(f"fs {fs/1000:.1f} kS/s" if fs >= 1000 else f"fs {fs:.0f} S/s")
                 sb_fmax.setText(f"Fmax {fs/2560:.1f} kHz")
@@ -3314,39 +4875,47 @@ def main() -> int:
                 _alz = [("Alarma OK", "#7ff0bd"), ("ALERT", "#f5c451"),
                         ("DANGER", "#ff8a8a")][_ws]
                 sb_alarm.setText(_alz[0])
-                sb_alarm.setStyleSheet(f"color:{_alz[1]};padding:2px 10px;font-family:'Consolas',"
+                sb_alarm.setStyleSheet(f"color:{_alz[1]};padding:2px 10px;font-family:'IBM Plex Mono',"
                                        "monospace;font-size:11px;font-weight:700;")
             elif cur == "Waveform":
                 fi = onda_focus["i"]
-                nshow = min(snap.shape[1], int(0.6 * fs))          # 600 ms (estándar)
-                tms = np.arange(nshow) / fs * 1000.0
-                # Pulsos del keyphasor en la MISMA ventana → marcador de fase por onda
+                _wmode = cb_wfilt.currentText()
+                _revs = int(cb_wrevs.currentText() or 4)
+                # Pulsos del keyphasor → la ventana ARRANCA en la referencia (Bently)
                 _kpul = None
                 if kph_glob is not None and f1:
                     try:
                         from core.remote_monitoring.keyphasor import detect_keyphasor as _dk
-                        _kpul = _dk(snap[kph_glob, -nshow:], fs).pulse_sample_indices
+                        _kpul = _dk(snap[kph_glob], fs).pulse_sample_indices
                     except Exception:  # noqa: BLE001
                         _kpul = None
+                _wa, _wb2 = FV.wave_window(snap.shape[1], fs, f1, revs=_revs, pulses=_kpul)
+                tms = (np.arange(_wb2 - _wa) / fs) * 1000.0
                 for idx, ((i, c), curve) in enumerate(zip(vib, wave_curves)):
                     if fi is not None and idx != fi:
                         continue                                   # foco: solo la elegida
-                    eu = snap[i, -nshow:] * 1000.0 / (c.sensitivity_mv_per_eu or 1.0)
-                    eu0 = eu - eu.mean()
-                    curve.setData(tms, eu0)
+                    eu = snap[i] * 1000.0 / (c.sensitivity_mv_per_eu or 1.0)
+                    yf = FV.apply_filter(eu, fs, f1, _wmode, _band_for(c), pulses=_kpul)[_wa:_wb2]
+                    curve.setData(tms, yf)
                     if _kpul is not None and len(_kpul):
-                        pk = _kpul[_kpul < nshow]
-                        wave_kph[idx].setData(tms[pk], eu0[pk])    # punto en la onda en cada pulso
+                        pk = np.asarray([p - _wa for p in _kpul if _wa <= p < _wb2], int)
+                        wave_kph[idx].setData(tms[pk], yf[pk]) if len(pk) else wave_kph[idx].setData([], [])
                     else:
                         wave_kph[idx].setData([], [])
-                    # pp/rms en la MISMA banda de medición que el Direct de la tabla
-                    # (si no, el waveform mostraba el crudo con grass y 'no cambiaba').
-                    _wb = _band_filter(eu0, fs, *_band_for(c))
-                    pp = float(_wb.max() - _wb.min()); rms = float(np.sqrt(np.mean(_wb ** 2)))
-                    cf = (float(np.max(np.abs(_wb))) / rms) if rms > 1e-9 else 0.0
-                    wave_stats[idx].setText(f"pp  {pp:.2f} {c.units}\nrms {rms:.2f}\nCF  {cf:.2f}")
-                    wave_stats[idx].setPos(tms[-1], eu0.max())
-                    wave_pills[idx].setPos(tms[0], eu0.max())
+                    # pp / 1X en la convención del sensor, sobre lo que se ve
+                    pp = float(yf.max() - yf.min()) if yf.size else 0.0
+                    rms = float(np.sqrt(np.mean(yf ** 2))) if yf.size else 0.0
+                    _u = (c.units or "").split()[0]
+                    _ov, _a1, _p1, _a2, _p2 = _amp3(eu - eu.mean(), fs, f1, _ckind(c),
+                                                    kph0=(snap[kph_glob] if kph_glob is not None else None),
+                                                    runout=_ro_for(c.name), band=_band_for(c))
+                    _1x = (f"1X {_a1:.2f} ∠{int(round(_p1)) % 360}°" if f1 else "1X —")
+                    wave_stats[idx].setText(f"{_wmode}  {pp:.2f} {_u} pp  ·  rms {rms:.2f}\n{_1x}")
+                    if yf.size:
+                        _ym = float(np.max(np.abs(yf))) or 1.0
+                        wave_plots[idx].setYRange(-_ym * 1.25, _ym * 1.25, padding=0)
+                        wave_stats[idx].setPos(float(tms[-1]), _ym * 1.22)
+                        wave_pills[idx].setPos(float(tms[0]), _ym * 1.22)
                 if len(tms):
                     wave_plots[0].setXRange(0.0, float(tms[-1]), padding=0)  # X desde 0, todas alineadas
                 # Espectro: SOLO cuando hay una onda enfocada (doble clic). En la grilla no.
@@ -3356,7 +4925,8 @@ def main() -> int:
                     sig0 = sig - sig.mean()
                     fr, mag = _spectrum(sig0, fs)
                     kind_s = _ckind(csel)
-                    fmax_hz = 1000.0 if kind_s in ("prox", "vel") else min(0.4 * fs, 10000.0)
+                    fmax_hz = FV.span_hz(cb_spec_span.currentText(), f1, fs,
+                                         cfg_fmax=_band_for(csel)[1])     # mismo span que Espectro
                     fmax_hz = min(fmax_hz, float(fr[-1]))
                     keep = fr <= fmax_hz
                     kconv = 2.0 if kind_s == "prox" else (1.0 / np.sqrt(2.0))
@@ -3389,44 +4959,94 @@ def main() -> int:
                         spec_info.setText("")
             elif orb_ok and cur == "Orbit":
                 fk = orb_focus["k"]
-                # Pulsos del keyphasor sobre la ventana → órbita PROMEDIADA síncrona
-                # (lazo limpio, igual a la web) en vez del spaghetti crudo.
+                _omode = cb_ofilt.currentText()
+                _onrev = int(cb_orevs.currentText() or 4)
                 _opul = None
                 if kph_glob is not None:
                     from core.remote_monitoring.keyphasor import detect_keyphasor as _dk2
                     _opul = _dk2(snap[kph_glob], fs).pulse_sample_indices
+                _cw = (cb_rot.currentText() == "CW")
                 for idx, it in enumerate(orb_items):
                     if fk is not None and idx != fk:
                         continue
                     yc, xc = it["yc"], it["xc"]
-                    Yf = snap[it["yi"]] * 1000.0 / (yc.sensitivity_mv_per_eu or 1.0)
-                    Xf = snap[it["xi"]] * 1000.0 / (xc.sensitivity_mv_per_eu or 1.0)
-                    avg = _orbit_sync_avg(Xf, Yf, _opul)
-                    if avg is not None:
-                        X, Y = avg; synced = True
+                    Yr = snap[it["yi"]] * 1000.0 / (yc.sensitivity_mv_per_eu or 1.0)
+                    Xr = snap[it["xi"]] * 1000.0 / (xc.sensitivity_mv_per_eu or 1.0)
+                    if _omode.startswith("1X"):
+                        Xf = FV.order_filter(Xr, fs, f1, 1.0, pulses=_opul); Yf = FV.order_filter(Yr, fs, f1, 1.0, pulses=_opul)
+                    elif _omode.startswith("2X"):
+                        Xf = FV.order_filter(Xr, fs, f1, 2.0, pulses=_opul); Yf = FV.order_filter(Yr, fs, f1, 2.0, pulses=_opul)
+                    elif _omode.startswith("Direct"):
+                        Xf = FV.apply_filter(Xr, fs, f1, "Direct", _band_for(xc))
+                        Yf = FV.apply_filter(Yr, fs, f1, "Direct", _band_for(yc))
                     else:
-                        nrev = min(snap.shape[1], int((4 * fs / max(rpm, 1)) * 60) if rpm else int(0.4 * fs))
-                        X = Xf[-nrev:]; Y = Yf[-nrev:]; synced = False
-                    X = X - X.mean(); Y = Y - Y.mean()
-                    # orientar al marco físico: proyectar cada sonda a su ángulo (desde TDC)
-                    px = X * _mo.sin(it["aX"]) + Y * _mo.sin(it["aY"])
-                    py = X * _mo.cos(it["aX"]) + Y * _mo.cos(it["aY"])
+                        Xf = Xr - Xr.mean(); Yf = Yr - Yr.mean()
+
+                    def _proj(X, Y):
+                        return (X * _mo.sin(it["aX"]) + Y * _mo.sin(it["aY"]),
+                                X * _mo.cos(it["aX"]) + Y * _mo.cos(it["aY"]))
+                    segs = FV.split_revs(Xf, _opul, max_revs=_onrev)
+                    # traza principal: Direct = vuelta PROMEDIO; filtros = la última vuelta
+                    if _omode.startswith("Direct"):
+                        avg = _orbit_sync_avg(Xf, Yf, _opul)
+                        if avg is not None:
+                            px, py = _proj(avg[0] - avg[0].mean(), avg[1] - avg[1].mean())
+                        else:
+                            m = int(min(Xf.size, (fs / f1) if f1 else 0.1 * fs))
+                            px, py = _proj(Xf[-m:], Yf[-m:])
+                    elif segs:
+                        a0, b0 = segs[-1]
+                        px, py = _proj(Xf[a0:b0 + 1], Yf[a0:b0 + 1])
+                    else:
+                        m = int(min(Xf.size, (fs / f1) if f1 else 0.1 * fs))
+                        px, py = _proj(Xf[-m:], Yf[-m:])
                     it["curve"].setData(px, py)
+                    # vueltas individuales tenues (muestra la repetibilidad)
+                    gx = []; gy = []
+                    for gi, gh in enumerate(it["ghosts"]):
+                        if gi < len(segs) and _onrev > 1:
+                            a0, b0 = segs[gi]
+                            qx, qy = _proj(Xf[a0:b0 + 1], Yf[a0:b0 + 1])
+                            gh.setData(qx, qy); gx.append(qx[0]); gy.append(qy[0])
+                        else:
+                            gh.setData([], [])
+                    it["kph"].setData(gx, gy)
+                    it["kph1"].setData(px[:1], py[:1])           # keyphasor de la traza principal
+                    rad = np.hypot(px, py) if len(px) else np.zeros(1)
+                    R = FV.nice_radius(float(rad.max()) * 1.1 if rad.size else 1.0)
+                    _th = np.linspace(0, 2 * np.pi, 121)
+                    for ri, rg in enumerate(it["rings"]):
+                        rr = R * (ri + 1) / 4.0
+                        rg.setData(rr * np.sin(_th), rr * np.cos(_th))
+                    for _key, _ang in (("ax_y", it["aY"]), ("ax_x", it["aX"])):
+                        it[_key].setData([-R * _mo.sin(_ang), R * _mo.sin(_ang)],
+                                         [-R * _mo.cos(_ang), R * _mo.cos(_ang)])
+                    it["ax_v"].setData([0, 0], [-R, R])
+                    it["lbl_y"].setPos(R * 1.02 * _mo.sin(it["aY"]), R * 1.02 * _mo.cos(it["aY"]) + R * 0.06)
+                    it["lbl_x"].setPos(R * 1.02 * _mo.sin(it["aX"]), R * 1.02 * _mo.cos(it["aX"]) + R * 0.06)
+                    it["lbl_tdc"].setPos(0, R * 1.14)
+                    _u = (xc.units or "").split()[0]
+                    it["lbl_scale"].setText(f"anillo exterior = {R:g} {_u} (0-pk)")
+                    it["lbl_scale"].setPos(-R * 1.15, -R * 1.02)
+                    # flecha del sentido de giro sobre el anillo (arco de 50°)
+                    _a0, _a1 = (np.radians(60), np.radians(110)) if _cw else (np.radians(-60), np.radians(-110))
+                    _arc = np.linspace(_a0, _a1, 30)
+                    it["rot"].setData(R * 1.08 * np.sin(_arc), R * 1.08 * np.cos(_arc))
+                    it["rot_head"].setData([R * 1.08 * np.sin(_arc[-1])], [R * 1.08 * np.cos(_arc[-1])])
+                    it["lbl_rot"].setText("giro " + ("CW" if _cw else "CCW"))
+                    it["lbl_rot"].setPos(R * 1.12 * np.sin(_a1) * (1 if _cw else 1), R * 1.12 * np.cos(_a1))
                     if len(px):
-                        rad = np.hypot(px, py); j = int(np.argmax(rad))
+                        j = int(np.argmax(rad))
                         it["smax"].setData([0, px[j]], [0, py[j]])
-                        it["smax_txt"].setText(f"Smax {rad[j]:.2f} {xc.units}")
+                        it["smax_txt"].setText(f"Smax {rad[j]:.2f} {_u}")
                         it["smax_txt"].setPos(px[j], py[j])
-                        it["pill"].setPos(float(px.min()), float(py.max()))
-                    if synced and len(px):
-                        it["kph"].setData([px[0]], [py[0]])      # keyphasor = inicio del lazo (ref)
-                        it["kph1"].setData([px[0]], [py[0]])
-                    elif f1 and len(px):
-                        spr = max(1, int(fs / f1))
-                        it["kph"].setData(px[::spr], py[::spr])
-                        it["kph1"].setData(px[:1], py[:1])       # 1er pulso = referencia (rojo grande)
-                    else:
-                        it["kph"].setData([], []); it["kph1"].setData([], [])
+                    _ppx = float(Xf.max() - Xf.min()); _ppy = float(Yf.max() - Yf.min())
+                    it["info"].setText(f"{_omode}\n{_dn(yc.name)} {_ppy:.2f} {_u} pp\n"
+                                       f"{_dn(xc.name)} {_ppx:.2f} {_u} pp\n{(rpm or 0):.0f} rpm")
+                    it["info"].setPos(R * 1.2, R * 1.2)
+                    it["pill"].setPos(-R * 1.2, R * 1.2)
+                    it["p"].setXRange(-R * 1.3, R * 1.3, padding=0)
+                    it["p"].setYRange(-R * 1.3, R * 1.3, padding=0)
             elif cur == "Bode":
                 _nts = len(tc.samples)
                 lbl_bode_hint.setVisible(_nts < 2)
@@ -3537,6 +5157,160 @@ def main() -> int:
                         sc = (span / max(1, len(idx))) * 1.5 / pk
                         for cv, i in zip(cl["curves"], idx):
                             cv.setData(fr, rr[i] + mat[i] * sc)
+            elif cur == "Trends":
+                import time as _time
+                _key = cb_tvar.currentData()
+                _win = {"5 min": 300, "30 min": 1800, "2 h": 7200}.get(cb_twin.currentText())
+                _now = _time.time()
+                _sel_names = []
+                for _r in range(lst_tch.count()):
+                    _itm = lst_tch.item(_r)
+                    _nm = _itm.data(QtCore.Qt.UserRole)
+                    _cv = trend_curves.get(_nm)
+                    if _cv is None:
+                        _pal = ["#34c6e8", "#a78bfa", "#27c08a", "#60a5fa", "#f472b6", "#a3e635",
+                                "#2dd4bf", "#c084fc", "#fbbf24", "#38bdf8"]      # sin rojo (= Danger)
+                        _col = _pal[_r % len(_pal)]
+                        _cv = p_trend.plot(pen=pg.mkPen(_col, width=2), name=_dn(_nm))
+                        trend_curves[_nm] = _cv
+                    if _itm.checkState() != QtCore.Qt.Checked:
+                        _cv.setData([], []); continue
+                    _sel_names.append(_nm)
+                    _tt, _yy = trend_tb.series(_nm, _key)
+                    if _win and _tt.size:
+                        _m = _tt >= _now - _win
+                        _tt, _yy = _tt[_m], _yy[_m]
+                    _cv.setData(_tt, _yy, connect="finite")
+                _units = {"p1": "°", "gap": "V", "rpm": "rpm"}.get(_key)
+                _c0 = next((c for (_i, c) in vib if c.name in _sel_names), None)
+                p_trend.setLabel("left", f"{cb_tvar.currentText()} ({_units or ((_c0.units or '') if _c0 else '')})")
+                # Alert / Danger: solo para amplitudes y si los canales elegidos comparten límites
+                _show_lim = chk_tlim.isChecked() and _key in ("direct", "a1", "a2") and _c0 is not None
+                if _show_lim:
+                    _lims = {_alarm_for(c) for (_i, c) in vib if c.name in _sel_names}
+                    _show_lim = len(_lims) == 1
+                if _show_lim:
+                    _al, _dg = _alarm_for(_c0)
+                    trend_lim["al"].setValue(_al); trend_lim["dg"].setValue(_dg)
+                    trend_lim["al"].setVisible(_al > 0); trend_lim["dg"].setVisible(_dg > 0)
+                else:
+                    trend_lim["al"].setVisible(False); trend_lim["dg"].setVisible(False)
+            elif cur == "Spectrum":
+                _si2 = cb_spec_ch.currentIndex()
+                if 0 <= _si2 < len(vib):
+                    _sel2, _csel2 = vib[_si2]
+                    _sig2 = snap[_sel2] * 1000.0 / (_csel2.sensitivity_mv_per_eu or 1.0)
+                    _fr2, _mag2 = FV.spectrum(_sig2, fs)
+                    _k2 = 2.0 if _ckind(_csel2) == "prox" else (1.0 / np.sqrt(2.0))   # pp / rms
+                    _bmax = _band_for(_csel2)[1]
+                    _fmx = FV.span_hz(cb_spec_span.currentText(), f1, fs, cfg_fmax=_bmax)
+                    _keep2 = _fr2 <= _fmx
+                    _unit = cb_spec_unit.currentText()
+                    _xs = (_fr2 * 60.0 if _unit == "CPM" else (_fr2 / f1 if (_unit == "Órdenes" and f1)
+                                                                 else _fr2))
+                    _xmax = (_fmx * 60.0 if _unit == "CPM" else (_fmx / f1 if (_unit == "Órdenes" and f1)
+                                                                  else _fmx))
+                    _yy = _mag2 * _k2
+                    spec_curve2.setData(_xs[_keep2], _yy[_keep2])
+                    _ymx = float(_yy[_keep2].max()) if _keep2.any() else 1.0
+                    p_spec2.setXRange(0, _xmax, padding=0)                # eje desde 0
+                    p_spec2.setYRange(0, _ymx * 1.28 + 1e-9, padding=0)
+                    _uu = (_csel2.units or "")
+                    p_spec2.setLabel("left", f"Amplitud ({_uu})")
+                    p_spec2.setLabel("bottom", {"CPM": "Frecuencia (CPM)", "Hz": "Frecuencia (Hz)"}.get(
+                        _unit, "Órdenes de la velocidad (X)"))
+                    _amps = FV.order_amps(_fr2, _mag2, f1, n=10, k=_k2)
+                    for _ko, (_oln, _olb) in enumerate(_spec_ord, start=1):
+                        _fo = (_ko * f1) if f1 else None
+                        if _fo and _fo <= _fmx:
+                            _xo = _fo * 60.0 if _unit == "CPM" else (_ko if _unit == "Órdenes" else _fo)
+                            _oln.setValue(_xo); _oln.show()
+                            _olb.setPos(_xo, _ymx * 1.25); _olb.show()
+                        else:
+                            _oln.hide(); _olb.hide()
+                    for _r, (_o, _amp) in enumerate(_amps or [(o, 0.0) for o in range(1, 11)]):
+                        tbl_ord.setItem(_r, 0, QtWidgets.QTableWidgetItem(f"{_o}X"))
+                        tbl_ord.setItem(_r, 1, QtWidgets.QTableWidgetItem(
+                            f"{_amp:.3f} {_uu}" if f1 else "—"))
+                    _df = fs / max(1, _sig2.size)
+                    lbl_spec_info.setText(
+                        f"  {_dn(_csel2.name)} · {(rpm or 0):.0f} rpm · span 0–{_fmx:.0f} Hz "
+                        f"({_fmx * 60:.0f} CPM) · Δf {_df:.2f} Hz · {_uu}")
+            elif cur == "Tabular":
+                try:
+                    for _r3, (_ti, _tc) in enumerate(vib):
+                        _eu3 = snap[_ti] * 1000.0 / (_tc.sensitivity_mv_per_eu or 1.0)
+                        _eu3 = _eu3 - _eu3.mean()
+                        _ov3, _a13, _p13, _a23, _p23 = _amp3(
+                            _eu3, fs, f1, _ckind(_tc),
+                            kph0=(snap[kph_glob] if kph_glob is not None else None),
+                            runout=_ro_for(_tc.name), band=_band_for(_tc))
+                        _al3, _dg3 = _alarm_for(_tc)
+                        _z3 = "D" if (_dg3 and _ov3 >= _dg3) else ("C" if (_al3 and _ov3 >= _al3) else "A")
+                        _vals3 = [_tc.name, f"{float(snap[_ti].mean()):.2f} V",
+                                  f"{_ov3:.3g} {_tc.units}", f"{_a13:.3g}" if f1 else "—",
+                                  f"{_p13:.0f}°" if f1 else "—", _z3]
+                        for _c3, _v3 in enumerate(_vals3):
+                            tblv.setItem(_r3, _c3, QtWidgets.QTableWidgetItem(str(_v3)))
+                except Exception:  # noqa: BLE001
+                    pass
+            elif cur == "FullSpectrum":
+                try:
+                    _ixf = cb_fs.currentIndex()
+                    if 0 <= _ixf < len(_fs_pairs):
+                        _lbf, _xif, _yif, _sxf, _syf = _fs_pairs[_ixf]
+                        _xf = snap[_xif] * 1000.0 / _sxf; _yf = snap[_yif] * 1000.0 / _syf
+                        _xf = _xf - _xf.mean(); _yf = _yf - _yf.mean()
+                        _zf = _xf + 1j * _yf
+                        _Zf = np.fft.fftshift(np.fft.fft(_zf))
+                        _fff = np.fft.fftshift(np.fft.fftfreq(len(_zf), 1.0 / fs)) * 60.0
+                        _mgf = np.abs(_Zf) / max(1, len(_zf)) * 2.0
+                        _kf = np.abs(_fff) <= (fs / 2.56) * 60.0
+                        fs_curve.setData(_fff[_kf], _mgf[_kf])
+                except Exception:  # noqa: BLE001
+                    pass
+            elif cur == "Deflection":
+                try:
+                    _agg2 = {}
+                    for (_di, _dc) in vib:
+                        if _ckind(_dc) not in ("prox", "vel", "accel"):
+                            continue
+                        _eu2 = snap[_di] * 1000.0 / (_dc.sensitivity_mv_per_eu or 1.0)
+                        _eu2 = _eu2 - _eu2.mean()
+                        _o2, _a12, _p12, _a22, _p22 = _amp3(
+                            _eu2, fs, f1, _ckind(_dc),
+                            kph0=(snap[kph_glob] if kph_glob is not None else None),
+                            runout=_ro_for(_dc.name), band=_band_for(_dc))
+                        _bn2 = _bearing_no(_dc.name) or 0
+                        _agg2[_bn2] = max(_agg2.get(_bn2, 0.0), _a12 if f1 else 0.0)
+                    _bns = sorted(_agg2)
+                    defl_curve.setData(_bns, [_agg2[_b] for _b in _bns])
+                except Exception:  # noqa: BLE001
+                    pass
+            elif cur == "Waterfall":
+                try:
+                    _ciw = cb_wf.currentIndex()
+                    if wf_buf["ch"] != _ciw:
+                        wf_buf["ch"] = _ciw; wf_buf["spec"] = []
+                    if 0 <= _ciw < len(vib) and rec_state.get("tr_n", 0) % 22 == 0:
+                        _wsel, _wc = vib[_ciw]
+                        _ws = snap[_wsel] * 1000.0 / (_wc.sensitivity_mv_per_eu or 1.0)
+                        _ws = _ws - _ws.mean()
+                        _wfr, _wmag = _spectrum(_ws, fs)
+                        _wk = _wfr <= (fs / 2.56)
+                        wf_buf["spec"].append((_wfr[_wk] * 60.0, _wmag[_wk]))
+                        if len(wf_buf["spec"]) > 16:
+                            wf_buf["spec"] = wf_buf["spec"][-16:]
+                    _spk = max((float(s[1].max()) for s in wf_buf["spec"] if s[1].size), default=1.0) or 1.0
+                    _nsp = len(wf_buf["spec"])
+                    for _rw, _cvw in enumerate(wf_curves):
+                        if _rw < _nsp:
+                            _frq, _mg = wf_buf["spec"][_nsp - 1 - _rw]
+                            _cvw.setData(_frq, _mg / _spk * 0.9 + _rw)
+                        else:
+                            _cvw.setData([], [])
+                except Exception:  # noqa: BLE001
+                    pass
 
         # --- Bilingual strings for the preliminary report (EN default, ES for the client) ---
         REPORT_T = {
@@ -3544,7 +5318,7 @@ def main() -> int:
                 need_acq="<i>Start acquisition (▶ Start) to generate the report.</i>",
                 title="Preliminary vibration report", machine="Machine", sampling="Sampling",
                 verdict="Verdict", verdict_note="(overall vs ISO 20816 / configured levels)",
-                verdicts=[("NO FINDINGS", "#166534"), ("WATCH — ALERT level", "#b45309"),
+                verdicts=[("NO FINDINGS", "#34d399"), ("WATCH — ALERT level", "#b45309"),
                           ("ACTION — DANGER level", "#b91c1c")],
                 s1="1 · Current levels by sensor",
                 th=["Sensor", "Overall", "1X", "1X phase", "2X", "Alarm", "Danger", "Status"],
@@ -3566,7 +5340,7 @@ def main() -> int:
                 need_acq="<i>Iniciá la adquisición (▶ Iniciar) para generar el reporte.</i>",
                 title="Reporte preliminar de vibraciones", machine="Máquina", sampling="Muestreo",
                 verdict="Veredicto", verdict_note="(overall vs ISO 20816 / niveles configurados)",
-                verdicts=[("SIN NOVEDAD", "#166534"), ("OBSERVAR — nivel de ALERTA", "#b45309"),
+                verdicts=[("SIN NOVEDAD", "#34d399"), ("OBSERVAR — nivel de ALERTA", "#b45309"),
                           ("ACCIÓN — nivel de PELIGRO", "#b91c1c")],
                 s1="1 · Niveles actuales por sensor",
                 th=["Sensor", "Overall", "1X", "1X fase", "2X", "Alarma", "Peligro", "Estado"],
@@ -3609,7 +5383,7 @@ def main() -> int:
                 elif al and ov >= al:
                     st, scol = T["st"][1], "#b45309"; worst = max(worst, 1)
                 else:
-                    st, scol = T["st"][0], "#166534"
+                    st, scol = T["st"][0], "#34d399"
                 rows.append((c.name, ov, c.units, a1, p1, a2, p2, al, dg, st, scol))
             # 2) Critical speeds + AF (from the transient)
             crit_lines = []; crits = set()
@@ -3641,15 +5415,15 @@ def main() -> int:
                 f"<td style='background:#ffffff;padding:12px 16px'>{logo_img}"
                 "<span style='color:#0F1E3D;font-size:22px;font-weight:800;vertical-align:middle;"
                 "letter-spacing:-.02em'>Watermelon System</span>"
-                "<span style='color:#0e9f6e;font-size:13px;font-weight:700;margin-left:12px'>"
+                "<span style='color:#34d399;font-size:13px;font-weight:700;margin-left:12px'>"
                 "Vibration &amp; Rotordynamics</span></td></tr></table>")
             h = [f"<div style='font-family:Segoe UI,Arial'>",
                  header,
                  f"<h2 style='color:{NAVY};margin:10px 0 0 0'>{T['title']}</h2>",
-                 f"<div style='color:#64748b;font-size:12px'>{T['machine']} <b>{args.machine}</b> · "
+                 f"<div style='color:#8aa0b6;font-size:12px'>{T['machine']} <b>{args.machine}</b> · "
                  f"{_t.strftime(T['dfmt'])} · RPM {rpm:.0f} · {T['sampling']} {fs/1000:.1f} kS/s</div>",
                  f"<p style='font-size:15px'>{T['verdict']}: <b style='color:{verdict[1]}'>{verdict[0]}</b> "
-                 f"<span style='color:#64748b;font-size:12px'>{T['verdict_note']}</span></p>",
+                 f"<span style='color:#8aa0b6;font-size:12px'>{T['verdict_note']}</span></p>",
                  f"<h3 style='color:#0F1E3D'>{T['s1']}</h3>",
                  "<table cellspacing='0' cellpadding='5' border='1' style='border-collapse:collapse;"
                  "border-color:#d6deea;font-size:12px'>",
@@ -3697,9 +5471,9 @@ def main() -> int:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write("<html><meta charset='utf-8'><body>" + diag_state["html"] + "</body></html>")
                 _nice("Report saved",
-                      "<div style='font-size:15px'><b style='color:#166534'>✅ Report saved</b></div>"
-                      f"<div style='color:#334155;font-family:monospace;margin-top:6px'>{path}</div>"
-                      "<div style='color:#64748b;margin-top:8px'>Open it in your browser; you can print it to PDF.</div>")
+                      "<div style='font-size:15px'><b style='color:#34d399'>✅ Report saved</b></div>"
+                      f"<div style='color:#9db6cd;font-family:monospace;margin-top:6px'>{path}</div>"
+                      "<div style='color:#8aa0b6;margin-top:8px'>Open it in your browser; you can print it to PDF.</div>")
             except Exception as e:  # noqa: BLE001
                 _nice("Save report", f"<b style='color:#b91c1c'>Could not save</b><br>{e}",
                       QtWidgets.QMessageBox.Warning)
@@ -3730,9 +5504,9 @@ def main() -> int:
                     pass
                 doc.print_(writer)
                 _nice("PDF saved",
-                      "<div style='font-size:15px'><b style='color:#166534'>✅ PDF saved</b></div>"
-                      f"<div style='color:#334155;font-family:monospace;margin-top:6px'>{path}</div>"
-                      "<div style='color:#64748b;margin-top:8px'>Ready to send by email / WhatsApp.</div>")
+                      "<div style='font-size:15px'><b style='color:#34d399'>✅ PDF saved</b></div>"
+                      f"<div style='color:#9db6cd;font-family:monospace;margin-top:6px'>{path}</div>"
+                      "<div style='color:#8aa0b6;margin-top:8px'>Ready to send by email / WhatsApp.</div>")
             except Exception as e:  # noqa: BLE001
                 _nice("Save PDF", f"<b style='color:#b91c1c'>Could not export PDF</b><br>{e}",
                       QtWidgets.QMessageBox.Warning)
@@ -3778,11 +5552,11 @@ def main() -> int:
                 btn_diag_cloud.setEnabled(True); btn_diag_cloud.setText("Upload report to cloud")
                 if res.get("ok"):
                     _nice("Report uploaded",
-                          "<div style='font-size:15px'><b style='color:#166534'>☁ Report uploaded</b></div>"
-                          f"<div style='color:#334155;font-family:monospace;margin-top:6px'>{_BUCKET}/{key}</div>")
+                          "<div style='font-size:15px'><b style='color:#34d399'>☁ Report uploaded</b></div>"
+                          f"<div style='color:#9db6cd;font-family:monospace;margin-top:6px'>{_BUCKET}/{key}</div>")
                 else:
                     _nice("Upload report", f"<b style='color:#b91c1c'>Upload failed</b><br>"
-                          f"<span style='color:#334155'>{res.get('err','?')}</span>",
+                          f"<span style='color:#9db6cd'>{res.get('err','?')}</span>",
                           QtWidgets.QMessageBox.Warning)
             QtCore.QTimer.singleShot(300, _check)
 
@@ -3838,6 +5612,10 @@ def main() -> int:
                 agent.on_block = None
                 rec_state["session"] = None; rec_state["saved"] = True; rec_state["pub_n"] = 0
                 act_start.setEnabled(False); act_stop.setEnabled(True)
+                try:
+                    import time as _tm0; trend_tb.start(_tm0.time())
+                except Exception:  # noqa: BLE001
+                    pass
                 _set_step("Adquirir")
                 hdr_status.setText("● Online"); hdr_status.setStyleSheet(
                     "color:#8fc3ef; background:#122a44; border:1px solid #2a4a6c;"
@@ -3850,8 +5628,11 @@ def main() -> int:
             # Nombre del run por defecto = TAG de la máquina + fecha/hora → la data queda en
             # Data/<tag>/<tag>_<fecha_hora>/.
             default = f"{_rec_folder()}_{_t.strftime('%Y%m%d_%H%M%S')}"
-            tag, ok = QtWidgets.QInputDialog.getText(
-                win, "Start run", "Run name / sequence number:", text=default)
+            if os.environ.get("WM_DEV_START"):          # banco de pruebas: sin diálogo
+                tag, ok = default, True
+            else:
+                tag, ok = QtWidgets.QInputDialog.getText(
+                    win, "Start run", "Run name / sequence number:", text=default)
             if not ok:
                 return
             try:
@@ -3865,12 +5646,17 @@ def main() -> int:
                            for c in agent.channels]
                 rec = TransientRecorder(agent.instance_id, agent.sample_rate_hz, ch_meta,
                                         machine=args.machine, rec_id=(tag.strip() or None),
-                                        folder=_rec_folder())      # carpeta por TAG de la máquina
+                                        folder=_rec_folder(),      # carpeta por TAG de la máquina
+                                        fs_source=lambda: agent.sample_rate_hz)   # tasa REAL del DAQ
                 agent.on_block = rec.append          # captura CADA bloque desde el inicio
                 rec_state["session"] = rec; rec_state["saved"] = False
             except Exception:  # noqa: BLE001
                 rec_state["session"] = None
             act_start.setEnabled(False); act_stop.setEnabled(True)
+            try:
+                import time as _tm1; trend_tb.start(_tm1.time())
+            except Exception:  # noqa: BLE001
+                pass
             _set_step("Adquirir")
             hdr_status.setText("● Live"); hdr_status.setStyleSheet(
                 "color:#7ff0bd; background:#123a2a; border:1px solid #1f6b47;"
@@ -3913,6 +5699,76 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 pass
 
+        def _pick_uploads(pend):
+            """Diálogo: capturas pendientes con casilla (solo la MÁS RECIENTE marcada),
+            fecha, duración y tamaño. Permite borrar de este PC las que no sirven.
+            Devuelve la lista elegida ([] = cancelar)."""
+            import time as _tt, shutil as _sh
+            dlg = QtWidgets.QDialog(win); dlg.setWindowTitle("Subir capturas a la nube")
+            dlg.setMinimumWidth(620)
+            lay = QtWidgets.QVBoxLayout(dlg)
+            lay.addWidget(QtWidgets.QLabel(
+                f"<b>{len(pend)} captura(s) sin subir en este PC.</b> Marca las que quieres subir."))
+            lst = QtWidgets.QListWidget(); lay.addWidget(lst)
+
+            def _fill():
+                lst.clear()
+                for k, m in enumerate(pend):
+                    try:
+                        mb = sum(os.path.getsize(os.path.join(m["_dir"], f))
+                                 for f in os.listdir(m["_dir"])) / 1e6
+                    except Exception:  # noqa: BLE001
+                        mb = 0.0
+                    dur = float(m.get("duration_s") or 0)
+                    ts = _tt.strftime("%d-%b %H:%M", _tt.localtime(float(m.get("started") or 0)))
+                    big = "   ⚠ grande, tarda en subir" if mb > 150 else ""
+                    it = QtWidgets.QListWidgetItem(
+                        f"{m.get('rec_id', '?')}   ·   {ts}   ·   {dur / 60:.1f} min   ·   {mb:.0f} MB{big}")
+                    it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable)
+                    it.setCheckState(QtCore.Qt.Checked if k == 0 else QtCore.Qt.Unchecked)
+                    it.setData(QtCore.Qt.UserRole, k)
+                    lst.addItem(it)
+            _fill()
+
+            def _checked():
+                return [pend[lst.item(i).data(QtCore.Qt.UserRole)] for i in range(lst.count())
+                        if lst.item(i).checkState() == QtCore.Qt.Checked]
+
+            def _delete_unchecked():
+                keep = _checked()
+                drop = [m for m in pend if m not in keep]
+                if not drop:
+                    return
+                if QtWidgets.QMessageBox.question(
+                        dlg, "Borrar de este PC",
+                        f"Se BORRAN de este PC {len(drop)} captura(s) NO marcadas (no están en la "
+                        "nube, no se pueden recuperar).\n\n¿Continuar?",
+                        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                        QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
+                    return
+                for m in drop:
+                    try:
+                        _sh.rmtree(m["_dir"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                pend[:] = keep
+                _fill()
+                for i in range(lst.count()):
+                    lst.item(i).setCheckState(QtCore.Qt.Checked)
+
+            row = QtWidgets.QHBoxLayout()
+            b_del = QtWidgets.QPushButton("Borrar NO marcadas de este PC")
+            b_del.clicked.connect(_delete_unchecked)
+            row.addWidget(b_del); row.addStretch(1)
+            b_cancel = QtWidgets.QPushButton("Cancelar"); b_cancel.clicked.connect(dlg.reject)
+            b_ok = QtWidgets.QPushButton("Subir marcadas"); b_ok.setDefault(True)
+            b_ok.clicked.connect(dlg.accept)
+            row.addWidget(b_cancel); row.addWidget(b_ok)
+            lay.addLayout(row)
+            if dlg.exec() != QtWidgets.QDialog.Accepted:
+                return []
+            return _checked()
+
         def do_sync():
             # 1) ¿hay credenciales/cliente de nube?
             try:
@@ -3938,7 +5794,20 @@ def main() -> int:
                     used_url = getattr(_cc, "SUPABASE_URL", "")
                 except Exception:  # noqa: BLE001
                     used_url = "(no embebida)"
-            # 2) subir EN HILO DE FONDO (no congela la UI)
+            # 2) ELEGIR qué subir: antes subía TODO lo pendiente sin avisar (capturas viejas
+            #    o de horas → "3 pendientes" con una sola toma y cientos de MB por el enlace).
+            try:
+                from core.remote_monitoring.recorder import list_recordings as _lr, is_synced as _iss
+                _pend_all = [m for m in _lr(_rec_folder()) if not _iss(m["_dir"])]
+            except Exception:  # noqa: BLE001
+                _pend_all = []
+            if not _pend_all:
+                _nice("Subir", "<b>No hay capturas pendientes.</b> Todo está en la nube.")
+                _refresh_disk(); return
+            _chosen = _pick_uploads(_pend_all)
+            if not _chosen:
+                _refresh_disk(); return
+            # 3) subir EN HILO DE FONDO (no congela la UI)
             act_sync.setEnabled(False); act_sync.setText("Uploading…")
             res = {}
 
@@ -3948,7 +5817,7 @@ def main() -> int:
                 try:
                     from core.remote_monitoring.recorder import (list_recordings, is_synced,
                                                                  upload_recording)
-                    pend = [m for m in list_recordings(_rec_folder()) if not is_synced(m["_dir"])]
+                    pend = [m for m in _chosen if not is_synced(m["_dir"])]
                     res["total"] = len(pend)
                     for k, m in enumerate(pend):
                         res["progress"] = f"Uploading {k + 1} of {len(pend)}…"
@@ -3972,11 +5841,11 @@ def main() -> int:
                 ok, fail = res.get("ok", 0), res.get("fail", 0)
                 if res.get("err"):
                     _nice("Upload", f"<b style='color:#b91c1c'>Upload failed</b><br>"
-                          f"<span style='color:#334155'>{res['err']}</span>", QtWidgets.QMessageBox.Warning)
+                          f"<span style='color:#9db6cd'>{res['err']}</span>", QtWidgets.QMessageBox.Warning)
                 elif fail == 0 and ok > 0:
                     _nice("Uploaded",
-                          "<div style='font-size:17px'><b style='color:#166534'>☁ Data synced to the cloud</b></div>"
-                          f"<div style='color:#334155;margin-top:6px'>{ok} recording(s) uploaded.</div>"
+                          "<div style='font-size:17px'><b style='color:#34d399'>☁ Data synced to the cloud</b></div>"
+                          f"<div style='color:#9db6cd;margin-top:6px'>{ok} recording(s) uploaded.</div>"
                           "<div style='color:#0F1E3D;margin-top:10px;font-size:14px'>You can now <b>start the "
                           "diagnosis in Watermelon System</b> (web → Analysis → Reprocess). 🍉</div>")
                 elif ok == 0 and fail == 0:
@@ -4000,7 +5869,7 @@ def main() -> int:
             if act_stop.isEnabled():
                 _nice("Save data",
                       "<div style='font-size:15px'><b style='color:#b45309'>⏸ Stop acquisition first</b></div>"
-                      "<div style='color:#334155;margin-top:4px'>Press <b>■ Stop</b> and then "
+                      "<div style='color:#9db6cd;margin-top:4px'>Press <b>■ Stop</b> and then "
                       "<b>💾 Save data</b>.</div>", QtWidgets.QMessageBox.Warning)
                 return
             # 2) is there a stopped run?
@@ -4008,7 +5877,7 @@ def main() -> int:
             if not rec:
                 _nice("Save data",
                       "<div style='font-size:15px'><b>No run to save</b></div>"
-                      "<div style='color:#334155;margin-top:4px'>Do: <b>▶ Start</b> → measure → "
+                      "<div style='color:#9db6cd;margin-top:4px'>Do: <b>▶ Start</b> → measure → "
                       "<b>■ Stop</b> → <b>💾 Save data</b>.</div>")
                 return
             # 3) La corrida YA está en disco (se graba desde Iniciar). Guardar = confirmar local.
@@ -4023,7 +5892,7 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 pass
             _nice("Data saved",
-                  "<div style='font-size:17px'><b style='color:#166534'>✅ Data saved on this computer</b></div>"
+                  "<div style='font-size:17px'><b style='color:#34d399'>✅ Data saved on this computer</b></div>"
                   f"<div style='color:#0F1E3D;font-family:monospace;margin-top:6px'>{rec.rec_id}<br>"
                   f"{rec.status.duration_s:.0f} s · {rec.status.size_mb:.1f} MB</div>"
                   "<div style='color:#b45309;margin-top:10px;font-size:14px'>⏳ <b>Pending cloud upload</b> — "
@@ -4111,7 +5980,7 @@ def main() -> int:
                 if m.exec() != QtWidgets.QMessageBox.Yes:
                     return
                 only = False
-            n, freed = clear_recordings(agent.instance_id, only_synced=bool(only))
+            n, freed = clear_recordings(_rec_folder(), only_synced=bool(only))
             rec_state["guard"] = 0
             _refresh_disk()
             QtWidgets.QMessageBox.information(win, "Delete local data",
@@ -4162,8 +6031,17 @@ def main() -> int:
                     QtWidgets.QMessageBox.warning(win, "Update", "Could not download the update.")
                     return
                 if path.lower().endswith("setup.exe"):
+                    # Detener adquisición y salir DE VERDAD: si el proceso queda vivo (hilos
+                    # del DAQ / subidas), Windows bloquea WatermelonField.exe y el instalador
+                    # falla con "Access is denied".
+                    for _st in (getattr(win, "_timer", None), getattr(win, "_agent", None)):
+                        try:
+                            _st.stop()
+                        except Exception:  # noqa: BLE001
+                            pass
                     updater.launch_installer(path)
-                    QtWidgets.QApplication.quit()      # el instalador reemplaza y relanza
+                    pending["exit_hard"] = True        # main() termina el proceso sí o sí
+                    QtWidgets.QApplication.quit()
                 else:
                     QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path))
             except Exception:  # noqa: BLE001
@@ -4210,7 +6088,7 @@ def main() -> int:
         # --- Sessions (Fase 3: gestor de sesiones · local vs nube + auto-subida) ---
         sess_w = QtWidgets.QWidget(); sess_l = QtWidgets.QVBoxLayout(sess_w)
         _ssh = QtWidgets.QHBoxLayout()
-        _ssh.addWidget(QtWidgets.QLabel("<b>Sessions</b> <i style='color:#64748b'>— capturas "
+        _ssh.addWidget(QtWidgets.QLabel("<b>Sessions</b> <i style='color:#8aa0b6'>— capturas "
                                         "locales y su estado en la nube</i>"))
         _ssh.addStretch(1)
         btn_sess_open = QtWidgets.QPushButton("▶ Abrir (revisar)")
@@ -4234,11 +6112,11 @@ def main() -> int:
         sess_l.addWidget(sess_tbl, 1)
         _sess_dirs = {}      # fila → rec_dir (para abrir)
         sess_l.addWidget(QtWidgets.QLabel(
-            "<i style='color:#64748b'>● Local = en disco (sin subir) · ● En la nube = subida ✓ · "
+            "<i style='color:#8aa0b6'>● Local = en disco (sin subir) · ● En la nube = subida ✓ · "
             "● En línea = streaming. Auto-sube los pendientes al haber red.</i>"))
 
         _SBADGE = {"LOCAL": ("● LOCAL", "#f6ecd8", "#8a5a13"),
-                   "CLOUD": ("● EN LA NUBE", "#e6f4ea", "#166534"),
+                   "CLOUD": ("● EN LA NUBE", "#e6f4ea", "#34d399"),
                    "ONLINE": ("● EN LÍNEA", "#e7f0fb", "#215a97")}
 
         def _refresh_sessions(*_):
@@ -4274,7 +6152,7 @@ def main() -> int:
             for _r, (_run, _fe, _sz, _st) in enumerate(rows):
                 for _cc, _v in enumerate((_run, _fe, _sz, "")):
                     if _cc == 3:
-                        _tx, _bg, _fg = _SBADGE.get(_st, ("—", "#eef2f7", "#64748b"))
+                        _tx, _bg, _fg = _SBADGE.get(_st, ("—", "#eef2f7", "#8aa0b6"))
                         _it = QtWidgets.QTableWidgetItem(_tx)
                         _it.setBackground(QtGui.QColor(_bg)); _it.setForeground(QtGui.QColor(_fg))
                         _f = _it.font(); _f.setBold(True); _it.setFont(_f)
@@ -4290,6 +6168,11 @@ def main() -> int:
             """Reconstruye la cruda (canales, muestras) desde data.f32 + index.jsonl.
             Los bloques se escriben canal-major; index.jsonl da el tamaño de cada uno."""
             import json as _json
+            try:
+                from core.remote_monitoring.recorder import fix_manifest_fs as _fixfs
+                _fixfs(rec_dir)
+            except Exception:  # noqa: BLE001
+                pass
             man = _json.load(open(os.path.join(rec_dir, "manifest.json")))
             fsR = float(man.get("sample_rate_hz") or man.get("fs") or agent.sample_rate_hz)
             nch = int(man.get("n_channels") or (len(vib) + (1 if kph_glob is not None else 0)))
@@ -4400,12 +6283,94 @@ def main() -> int:
         btn_sess_live.clicked.connect(_back_to_live)
         btn_sess_ref.clicked.connect(_refresh_sessions)
         btn_sess_up.clicked.connect(lambda: (do_sync(), _refresh_sessions()))
-        tabs.addTab(sess_w, "Sessions")
+        # Capturas va DENTRO del rail de Análisis (grupo Datos), no como tab suelto.
+        an_tabs.addTab(sess_w, "Capturas")
+        an_rail.addItem("Capturas")
+        _an_idx.append(an_tabs.indexOf(sess_w))
+        an_tabs.currentChanged.connect(
+            lambda i: _refresh_sessions() if an_tabs.tabText(i) == "Capturas" else None)
+
+        # --- Tab LIVE: piel HTML embebida (híbrido web/campo) con datos en vivo ---
+        # Se inserta como 2ª pestaña (después de Configuration). Si QtWebEngine no
+        # está disponible, el app sigue funcionando sin esta vista (nunca crashea).
+        try:
+            from field_ui.web_skin import FieldSkin
+            live_skin = FieldSkin()
+            try:
+                live_skin.view.page().renderProcessTerminated.connect(
+                    lambda st_, code: _diag(f"WEBVIEW live renderer terminated status={st_} code={code}"))
+            except Exception:  # noqa: BLE001
+                pass
+            tabs.insertTab(1, live_skin, "Live")
+        except Exception as _le:  # noqa: BLE001
+            live_skin = None
+            print("Live skin no disponible (QtWebEngine?):", _le)
+
+        def _live_machine_payload():
+            """Tren + cojinetes + canales de la máquina CONFIGURADA (nada de muestra)."""
+            st = _cfg.get("setup") or {}
+            m = st.get("machine") or {}
+            chans = st.get("channels") or []
+            brg = {}
+            lanes = []
+            for c in chans:
+                lab = str(c.get("point_label") or "").replace("_", "")
+                if not lab:
+                    continue
+                lanes.append(lab)
+                if c.get("sensor_type") == "keyphasor":
+                    continue
+                n = int(c.get("plane") or 0)
+                if n > 0:
+                    brg.setdefault(n, []).append(lab)
+            # Y antes que X (convención Bently)
+            _ord = lambda l: (0 if "Y" in l[1:3] else 1 if "X" in l[1:3] else 2, l)  # noqa: E731
+            if not chans:          # máquina abierta desde archivo: los canales del agente
+                for (_i, _c) in vib:
+                    _n = _bearing_no(_c.name) or 0
+                    lanes.append(_dn(_c.name))
+                    if _n > 0:
+                        brg.setdefault(_n, []).append(_dn(_c.name))
+                if not m.get("name"):
+                    m = {"name": args.machine or "", "rpm_nominal": 0}
+            bearings = [{"name": f"Cojinete {n}", "sub": "/".join(sorted(v, key=_ord))}
+                        for n, v in sorted(brg.items())]
+            machines = [{"name": mm.get("name") or "", "bearings": int(mm.get("bearings") or 0)}
+                        for mm in ((st.get("layout") or {}).get("machines") or [])]
+            return {"name": m.get("name") or "", "rpm": m.get("rpm_nominal") or 0,
+                    "machines": machines, "bearings": bearings, "lanes": lanes,
+                    "idle": not act_stop.isEnabled()}
+
+        def _live_machine_tick():
+            if live_skin is None:
+                return
+            try:
+                live_skin.push_machine(_live_machine_payload())
+            except Exception:  # noqa: BLE001
+                pass
+        if live_skin is not None:
+            _lm_timer = QtCore.QTimer(win)
+            _lm_timer.timeout.connect(_live_machine_tick)
+            _lm_timer.start(1000)
+            win._lm_timer = _lm_timer
 
         # Auto-subida de pendientes (hilo de fondo; no congela la UI; no sube adquiriendo)
+        # Solo capturas chicas (las grandes se suben a mano, eligiendo en «Subir») y UNA
+        # subida a la vez: antes cada 60 s arrancaba otra en paralelo aunque la anterior
+        # siguiera → la misma captura de cientos de MB subiendo varias veces por el enlace.
+        _AUTO_MAX_MB = 60.0
+        _auto_busy = {"on": False}
+
+        def _rec_mb(d):
+            try:
+                return sum(os.path.getsize(os.path.join(d, f)) for f in os.listdir(d)) / 1e6
+            except Exception:  # noqa: BLE001
+                return 1e9
+
         def _auto_upload():
-            if act_stop.isEnabled():
+            if act_stop.isEnabled() or _auto_busy["on"] or not act_sync.isEnabled():
                 return
+            _auto_busy["on"] = True
             def _w():
                 try:
                     from core.remote_monitoring.recorder import (_sb_client, list_recordings,
@@ -4413,12 +6378,14 @@ def main() -> int:
                     if _sb_client() is None:
                         return
                     _pend = [m for m in list_recordings(_rec_folder())
-                             if not is_synced(m["_dir"])]
+                             if not is_synced(m["_dir"]) and _rec_mb(m["_dir"]) <= _AUTO_MAX_MB]
                     _did = any(upload_recording(m["_dir"]).get("ok") for m in _pend)
                     if _did:
                         QtCore.QTimer.singleShot(0, _refresh_sessions)
                 except Exception:  # noqa: BLE001
                     pass
+                finally:
+                    _auto_busy["on"] = False
             threading.Thread(target=_w, daemon=True).start()
         _auto_timer = QtCore.QTimer(); _auto_timer.timeout.connect(_auto_upload)
         _auto_timer.start(60000)          # cada 60 s intenta subir pendientes
@@ -4451,7 +6418,7 @@ def main() -> int:
             _reveal_data_actions(_acquiring or _t != "Configuration")
             if _t == "Monitoring":
                 _revalidate()
-            elif _t == "Sessions":
+            elif _t == "Capturas":
                 _refresh_sessions()
         tabs.currentChanged.connect(_on_tab)
         _revalidate(); _refresh_sessions()
@@ -4460,16 +6427,35 @@ def main() -> int:
         win._timer = timer
         # Si venimos de "Open saved session…": al terminar de armar la ventana (ya con los
         # canales del run), auto-reproducí la grabación → precarga Bode/Polar/Órbita/etc.
+        _go_tab = pending.pop("tab", None)
+        if _go_tab:
+            for _ti in range(tabs.count()):
+                if tabs.tabText(_ti) == _go_tab:
+                    QtCore.QTimer.singleShot(300, lambda i=_ti: tabs.setCurrentIndex(i))
+                    break
         _rpdir = pending.pop("replay", None)
         if _rpdir:
             QtCore.QTimer.singleShot(350, lambda d=_rpdir: _open_recording(d))
         return win
 
+    _diag(f"APP start argv={sys.argv[1:]} start_machine={pending.get('path')!r} "
+          f"start_cfg={'si' if pending.get('cfg') else 'no'}")
     cur = {"win": None}
     while True:
         if pending.get("path"):
             args.machine_file = pending["path"]; pending["path"] = None
+            if cur["win"] is not None:
+                pending["reuse_win"] = cur["win"]   # misma ventana, contenido nuevo
+        import time as _tmb
+        _tb0 = _tmb.time()
+        _diag(f"BUILD start reuse={pending.get('reuse_win') is not None} "
+              f"machine_file={getattr(args, 'machine_file', '')!r}")
         _w = _build_window()
+        _diag(f"BUILD done {(_tmb.time() - _tb0):.2f}s")
+        if pending.get("cfg") is None and cur["win"] is not None:
+            _diag_upload()
+        if os.environ.get("WM_DEV_SNAPSHOT"):
+            print(f"DEV_BUILD {_tmb.time() - _tb0:.2f}s")
         # Punto decimal SIEMPRE: locale C + coma tecleada → punto al vuelo.
         _cloc = QtCore.QLocale(QtCore.QLocale.C)
         for _sp in _w.findChildren(QtWidgets.QAbstractSpinBox):
@@ -4482,18 +6468,33 @@ def main() -> int:
                             pos = le.cursorPosition(); le.setText(txt.replace(",", ".")); le.setCursorPosition(pos)
                     return _f
                 _le.textEdited.connect(_mk(_le))
-        _w.showMaximized()
         _old = cur["win"]; cur["win"] = _w
-        if _old is not None:
-            for _stopper in (getattr(_old, "_timer", None), getattr(_old, "_agent", None)):
-                try:
-                    _stopper.stop()
-                except Exception:
-                    pass
+        _reused = _old is _w
+        if not _reused:
+            # Auto-ajuste a la pantalla donde se abre el software: maximiza en la pantalla
+            # bajo el cursor (multi-monitor) y acota tamaño/mínimo al área disponible
+            # (mini-PC de campo con pantalla chica no queda recortado).
             try:
-                _old.close()
-            except Exception:
+                _scr = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or app.primaryScreen()
+                _ag = _scr.availableGeometry()
+                _w.setMinimumSize(min(1024, _ag.width()), min(680, _ag.height()))
+                _w.resize(min(1360, int(_ag.width() * 0.96)),
+                          min(860, int(_ag.height() * 0.95)))
+                _fg = _w.frameGeometry(); _fg.moveCenter(_ag.center()); _w.move(_fg.topLeft())
+            except Exception:  # noqa: BLE001
                 pass
+            _w.showMaximized()
+        else:
+            _w.show()                    # misma ventana: conserva tamaño/posición/maximizado
+        _spl = pending.pop("splash", None)
+
+        def _reveal(spl=_spl):
+            if spl is not None:
+                try:
+                    spl.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        QtCore.QTimer.singleShot(350 if _reused else 0, _reveal)
         app.exec()
         if not pending.get("path"):
             break
@@ -4501,6 +6502,8 @@ def main() -> int:
         cur["win"]._timer.stop(); cur["win"]._agent.stop()
     except Exception:
         pass
+    if pending.get("exit_hard"):              # actualización: liberar el .exe YA
+        os._exit(0)
     return 0
 
 

@@ -391,6 +391,152 @@ def analyze_frequency_response(
 
 
 # =========================================================
+# Transmisor de vibración 4-20 mA (lazo, salida DC)
+# =========================================================
+# Criterios de VERIFICACIÓN del fabricante (Metrix ST5484E/ST5491E, manual
+# M9344): cero = 4 mA ± 0.1 mA sin vibración; fondo de escala = 20 mA ± 0.4 mA
+# (= ±2.5 % del span de 16 mA); valores intermedios en base proporcional.
+# API 670 no fija criterios para transmisores 4-20 mA: se usa como MARCO de
+# método (best-fit, linealidad de amplitud, respuesta en frecuencia ±3 dB).
+TX_ZERO_MA = 4.0
+TX_SPAN_MA = 16.0
+TX_ZERO_TOL_MA = 0.1
+TX_POINT_TOL_MA = 0.4
+TX_LIN_REF_PCT = 1.0          # referencia API 670 (linealidad amplitud 1 %)
+
+
+def transmitter_ideal_ma(level: float, full_scale: float,
+                         zero_ma: float = TX_ZERO_MA,
+                         span_ma: float = TX_SPAN_MA) -> float:
+    """Corriente ideal de un transmisor lineal: I = 4 + 16·(nivel/FS)."""
+    return float(zero_ma + span_ma * float(level) / float(full_scale))
+
+
+def transmitter_sensitivity(level: Sequence[float], current_ma: Sequence[float],
+                            zero_ma: float = TX_ZERO_MA) -> List[float]:
+    """Sensibilidad por punto en mA por unidad de nivel: (I − I0) / nivel.
+
+    Para respuesta en frecuencia se usa el CERO MEDIDO (I0) del propio
+    transmisor, no 4.000 nominal, para no contaminar la razón con su offset.
+    """
+    out: List[float] = []
+    for v, i in zip(level, current_ma):
+        v = float(v)
+        out.append(float((float(i) - float(zero_ma)) / v) if abs(v) > 1e-12 else 0.0)
+    return out
+
+
+def analyze_transmitter_linearity(
+    level: Sequence[float],
+    current_ma: Sequence[float],
+    *,
+    full_scale: float,
+    level_unit: str = "in/s pk",
+    zero_ma: float = TX_ZERO_MA,
+    span_ma: float = TX_SPAN_MA,
+    zero_tol_ma: float = TX_ZERO_TOL_MA,
+    point_tol_ma: float = TX_POINT_TOL_MA,
+    lin_ref_pct: float = TX_LIN_REF_PCT,
+    indicator: Optional[Sequence[Optional[float]]] = None,
+    indicator_tol_pct_fs: float = 2.0,
+) -> Dict[str, Any]:
+    """Linealidad de un transmisor de vibración 4-20 mA (shaker → mA DC).
+
+    level      : vibración aplicada por el patrón (p. ej. in/s pk), incluye
+                 el punto 0 (sin vibración) para verificar el cero.
+    current_ma : corriente de lazo medida en mA para cada nivel.
+    full_scale : rango del transmisor en `level_unit` (placa, p. ej. 1.0).
+    indicator  : (opcional) lectura del indicador LCD integral por punto.
+
+    Criterio por punto (fabricante): |I − I_ideal| ≤ zero_tol_ma en el cero,
+    ≤ point_tol_ma en el resto (±0.4 mA = ±2.5 % span). Además reporta:
+    best-fit (sensibilidad mA/unidad y cero), error de sensibilidad vs
+    16/FS, y no-linealidad best-fit en %span (referencia API 670 1 %, no
+    decide el veredicto).
+    """
+    xa = np.asarray(level, dtype=float)
+    ya = np.asarray(current_ma, dtype=float)
+    if xa.size < 2 or xa.size != ya.size:
+        raise ValueError("Se requieren al menos 2 pares (nivel, mA).")
+    fs = float(full_scale)
+    if fs <= 0:
+        raise ValueError("El fondo de escala debe ser > 0.")
+
+    ideal = np.array([transmitter_ideal_ma(v, fs, zero_ma, span_ma) for v in xa])
+    err_ma = ya - ideal
+    err_pct_span = err_ma / span_ma * 100.0
+    is_zero = np.abs(xa) < 1e-12
+    tol = np.where(is_zero, zero_tol_ma, point_tol_ma)
+    point_pass = np.abs(err_ma) <= tol + 1e-9
+
+    slope, intercept, r2 = best_fit_line(xa, ya)
+    y_fit = slope * xa + intercept
+    nominal_sens = span_ma / fs                       # mA por unidad
+    sens_err_pct = (slope - nominal_sens) / nominal_sens * 100.0
+    lin_pct_span = (ya - y_fit) / span_ma * 100.0
+    max_lin = float(np.max(np.abs(lin_pct_span)))
+
+    zero_meas = float(ya[is_zero][0]) if bool(np.any(is_zero)) else None
+    zero_err = (zero_meas - zero_ma) if zero_meas is not None else None
+    pass_zero = (abs(zero_err) <= zero_tol_ma + 1e-9) if zero_err is not None else None
+
+    fs_idx = int(np.argmin(np.abs(xa - fs)))
+    has_fs = bool(abs(xa[fs_idx] - fs) <= 0.02 * fs)
+
+    ind = None
+    if indicator is not None:
+        rows = []
+        for v, r in zip(xa, indicator):
+            if r is None or r != r:
+                rows.append(None); continue
+            e = (float(r) - float(v)) / fs * 100.0
+            rows.append({"reading": float(r), "err_pct_fs": float(e),
+                         "pass": bool(abs(e) <= indicator_tol_pct_fs + 1e-9)})
+        vals = [r for r in rows if r]
+        if vals:
+            ind = {"rows": rows, "tol_pct_fs": float(indicator_tol_pct_fs),
+                   "max_err_pct_fs": float(max(abs(r["err_pct_fs"]) for r in vals)),
+                   "pass": bool(all(r["pass"] for r in vals))}
+
+    passed = bool(np.all(point_pass))
+    return {
+        "level_unit": level_unit,
+        "full_scale": fs,
+        "zero_ma": float(zero_ma), "span_ma": float(span_ma),
+        "zero_tol_ma": float(zero_tol_ma), "point_tol_ma": float(point_tol_ma),
+        "ideal_ma": [float(v) for v in ideal],
+        "err_ma": [float(v) for v in err_ma],
+        "err_pct_span": [float(v) for v in err_pct_span],
+        "tol_ma": [float(v) for v in tol],
+        "point_pass": [bool(v) for v in point_pass],
+        "max_err_ma": float(np.max(np.abs(err_ma))),
+        "max_err_pct_span": float(np.max(np.abs(err_pct_span))),
+        "zero_measured_ma": zero_meas,
+        "zero_err_ma": (float(zero_err) if zero_err is not None else None),
+        "pass_zero": pass_zero,
+        "fs_measured_ma": (float(ya[fs_idx]) if has_fs else None),
+        "fs_err_ma": (float(err_ma[fs_idx]) if has_fs else None),
+        "pass_fs": (bool(point_pass[fs_idx]) if has_fs else None),
+        "sensitivity": float(slope),
+        "nominal_sensitivity": float(nominal_sens),
+        "sensitivity_unit": f"mA/({level_unit})",
+        "sens_err_pct": float(sens_err_pct),
+        "intercept_ma": float(intercept),
+        "r2": float(r2),
+        "lin_pct_span": [float(v) for v in lin_pct_span],
+        "max_lin_pct_span": max_lin,
+        "lin_ref_pct": float(lin_ref_pct),
+        "pass_lin_ref": bool(max_lin <= lin_ref_pct + 1e-9),
+        "indicator": ind,
+        "pass": passed,
+        "verdict": "PASA" if passed else "FALLA",
+        "x": [float(v) for v in xa],
+        "y": [float(v) for v in ya],
+        "y_fit": [float(v) for v in y_fit],
+    }
+
+
+# =========================================================
 # Sensibilidad de eje principal (punto único, API 670)
 # =========================================================
 def check_principal_sensitivity(
@@ -416,6 +562,10 @@ __all__ = [
     "best_fit_line", "fixed_slope_intercept", "incremental_scale_factors",
     "analyze_proximity_linearity", "analyze_amplitude_linearity",
     "analyze_frequency_response", "check_principal_sensitivity",
+    "analyze_transmitter_linearity", "transmitter_ideal_ma",
+    "transmitter_sensitivity",
+    "TX_ZERO_MA", "TX_SPAN_MA", "TX_ZERO_TOL_MA", "TX_POINT_TOL_MA",
+    "TX_LIN_REF_PCT",
     "MIL_TO_UM",
     "API670_PROX_NOMINAL_MV_PER_MIL", "API670_PROX_NOMINAL_MV_PER_UM",
     "API670_PROX_ISF_TOL_PCT", "API670_PROX_DSL_TOL_MIL",

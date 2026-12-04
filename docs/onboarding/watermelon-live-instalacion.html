@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Watermelon Live · Instalación</title>
+<style>
+@font-face{font-family:"Plex";src:url("../../assets/fonts/IBMPlexSans-Regular.ttf");font-weight:400}
+@font-face{font-family:"Plex";src:url("../../assets/fonts/IBMPlexSans-Medium.ttf");font-weight:500}
+@font-face{font-family:"Plex";src:url("../../assets/fonts/IBMPlexSans-SemiBold.ttf");font-weight:600}
+@font-face{font-family:"Plex";src:url("../../assets/fonts/IBMPlexSans-Bold.ttf");font-weight:700}
+@font-face{font-family:"PlexMono";src:url("../../assets/fonts/IBMPlexMono-Medium.ttf");font-weight:500}
+@font-face{font-family:"PlexMono";src:url("../../assets/fonts/IBMPlexMono-SemiBold.ttf");font-weight:600}
+:root{
+  --navy:#0f172a; --navy2:#1b2a44; --cyan:#00a9e0; --ink:#0f172a; --muted:#5b6b82;
+  --line:#dbe3ee; --soft:#eef3f9; --paper:#ffffff;
+  --ok:#22a35a; --warn:#e0a100; --dang:#d6453d;
+}
+@page{size:1080px 2100px;margin:0}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1080px;height:2100px;background:var(--paper);color:var(--ink);
+  font-family:"Plex",system-ui,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.page{width:1080px;height:2100px;display:flex;flex-direction:column}
+
+/* Header */
+.hd{background:var(--navy);color:#fff;padding:56px 64px 52px;display:flex;gap:48px;align-items:center;position:relative}
+.hd::after{content:"";position:absolute;left:0;right:0;bottom:0;height:8px;background:var(--cyan)}
+.brand{flex:1;display:flex;flex-direction:column;gap:22px}
+.brand-row{display:flex;align-items:center;gap:22px}
+.brand-row img{width:92px;height:92px;border-radius:22px}
+.eyebrow{font-size:22px;letter-spacing:.16em;text-transform:uppercase;color:#9fb3cf;font-weight:600}
+h1{font-size:64px;line-height:1;white-space:nowrap;font-weight:700;letter-spacing:-.01em}
+.lead{font-size:31px;line-height:1.35;color:#d5deeb;max-width:560px}
+.qr{background:#fff;border-radius:22px;padding:26px 26px 18px;display:flex;flex-direction:column;align-items:center;gap:14px}
+.qr img{width:220px;height:220px;display:block}
+.qr span{font-size:20px;color:var(--muted);font-weight:500}
+
+/* Body */
+.bd{flex:1;padding:48px 64px 0;display:flex;flex-direction:column;gap:32px}
+.step{display:grid;grid-template-columns:72px 1fr;gap:28px;align-items:start}
+.n{width:72px;height:72px;border-radius:50%;background:var(--navy);color:#fff;font-weight:700;font-size:36px;
+  display:flex;align-items:center;justify-content:center;font-family:"PlexMono",monospace}
+.step h2{font-size:38px;font-weight:700;line-height:1.15;margin:8px 0 12px}
+.step p{font-size:27px;line-height:1.42;color:#2b3a52}
+.url{font-family:"PlexMono",monospace;font-weight:600;font-size:40px;color:var(--cyan);letter-spacing:-.01em}
+b{font-weight:600;color:var(--ink)}
+.ui{display:inline-block;font-weight:600;color:var(--ink);background:var(--soft);border:1px solid var(--line);
+  border-radius:10px;padding:1px 12px;white-space:nowrap}
+
+.two{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-top:6px}
+.os{border:1.5px solid var(--line);border-radius:18px;padding:22px 24px}
+.os h3{font-size:25px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-bottom:12px}
+.os ol{list-style:none;display:flex;flex-direction:column;gap:10px;font-size:26px;line-height:1.35;color:#2b3a52}
+.os li{display:flex;gap:12px;align-items:baseline}
+.os li::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--cyan);transform:translateY(-4px)}
+.ico{display:inline-block;width:30px;height:30px;vertical-align:-6px}
+
+.login{display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap}
+.fld{border:1.5px solid var(--line);border-radius:12px;padding:9px 13px;font-size:21px;color:var(--muted);background:#fff}
+.btn{border-radius:12px;padding:10px 15px;font-size:21px;font-weight:600;background:var(--cyan);color:#fff}
+.arw{color:#9aa9bd;font-size:22px}
+.note{margin-top:12px;font-size:23px;color:var(--muted);line-height:1.4}
+
+/* What you see */
+.see{margin-top:6px;background:var(--soft);border-radius:22px;padding:30px 34px}
+.see h2{font-size:24px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-bottom:18px}
+.see ul{list-style:none;display:grid;grid-template-columns:1fr 1fr;gap:16px 30px}
+.see li{font-size:25px;line-height:1.35;display:flex;gap:14px;align-items:baseline;color:#2b3a52}
+.dots{display:inline-flex;gap:5px;flex:none;transform:translateY(-3px)}
+.dots i{width:13px;height:13px;border-radius:50%;display:block}
+
+.ft{margin-top:auto;padding:28px 64px 36px;display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line)}
+.ft img{height:96px;margin:-18px 0}
+.ft div{font-size:23px;color:var(--muted);text-align:right;line-height:1.4}
+.ft b{font-family:"PlexMono",monospace}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="hd">
+    <div class="brand">
+      <div class="brand-row">
+        <img src="../../../watermelon-live/public/icons/icon-192.png" alt="">
+        <div>
+          <div class="eyebrow">Watermelon System</div>
+          <h1>Watermelon Live</h1>
+        </div>
+      </div>
+      <p class="lead">El estado de sus máquinas en vivo, en el celular. Instalación en 2 minutos.</p>
+    </div>
+    <div class="qr">
+      <img src="qr.svg" alt="Código QR">
+      <span>Escanee con la cámara</span>
+    </div>
+  </header>
+
+  <main class="bd">
+    <section class="step">
+      <div class="n">1</div>
+      <div>
+        <h2>Abra el enlace</h2>
+        <div class="url">watermelon-live.vercel.app</div>
+        <p style="margin-top:8px">En iPhone use <b>Safari</b>. En Android use <b>Chrome</b>.</p>
+      </div>
+    </section>
+
+    <section class="step">
+      <div class="n">2</div>
+      <div>
+        <h2>Instálela como app</h2>
+        <div class="two">
+          <div class="os">
+            <h3>iPhone</h3>
+            <ol>
+              <li><span>Toque <b>Compartir</b>
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="#00a9e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>
+                abajo en Safari</span></li>
+              <li><span>Elija <b>Agregar a inicio</b></span></li>
+              <li><span>Toque <b>Agregar</b></span></li>
+            </ol>
+          </div>
+          <div class="os">
+            <h3>Android</h3>
+            <ol>
+              <li><span>Toque el menú
+                <svg class="ico" viewBox="0 0 24 24" fill="#00a9e0"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+                arriba en Chrome</span></li>
+              <li><span>Elija <b>Instalar app</b> o <b>Agregar a pantalla principal</b></span></li>
+              <li><span>Confirme <b>Instalar</b></span></li>
+            </ol>
+          </div>
+        </div>
+        <p class="note">Queda el ícono de la sandía en su pantalla. Ábrala siempre desde ese ícono.</p>
+      </div>
+    </section>
+
+    <section class="step">
+      <div class="n">3</div>
+      <div>
+        <h2>Ingrese con su correo corporativo</h2>
+        <div class="login">
+          <span class="fld">Correo corporativo</span><span class="arw">→</span>
+          <span class="btn">Enviar código</span><span class="arw">→</span>
+          <span class="fld">Código de 6 dígitos</span><span class="arw">→</span>
+          <span class="btn">Entrar</span>
+        </div>
+        <p class="note">El código llega de <b>acceso@watermelonsystem.app</b>. Si no aparece en un minuto, revise el correo no deseado. No necesita contraseña.</p>
+      </div>
+    </section>
+
+    <section class="step">
+      <div class="n">4</div>
+      <div>
+        <h2>Active las alertas</h2>
+        <p>Toque <span class="ui">Activar notificaciones de alarma</span> y permita las notificaciones. Le llegará un aviso si una máquina entra en alarma.</p>
+        <p class="note">En iPhone las alertas solo funcionan abriendo la app desde el ícono de inicio.</p>
+      </div>
+    </section>
+
+    <section class="see">
+      <h2>Qué verá</h2>
+      <ul>
+        <li><span class="dots"><i style="background:var(--ok)"></i><i style="background:var(--warn)"></i><i style="background:var(--dang)"></i></span><span>Estado de cada máquina, actualizado solo</span></li>
+        <li><span class="dots"><i style="background:var(--cyan)"></i></span><span>Diagrama del tren con cada sensor</span></li>
+        <li><span class="dots"><i style="background:var(--cyan)"></i></span><span>Tendencia de cada punto: 24 h, 7 d y 30 d</span></li>
+        <li><span class="dots"><i style="background:var(--cyan)"></i></span><span>Reporte PDF para enviar por WhatsApp o correo</span></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="ft">
+    <img src="../../../watermelon-live/public/watermelon_logo_web.png" alt="Watermelon System">
+    <div>Soporte SIGA · WhatsApp <b>+57 300 888 8883</b></div>
+  </footer>
+</div>
+</body>
+</html>
