@@ -395,10 +395,30 @@ elif src == _SRC_WM:
     _rpm_t, _t_t = np.asarray(_tl["rpm"], float), np.asarray(_tl["t"], float)
     if _rpm_t.size:
         # Tipo de corrida (System1: eventos Arranque / Parada / Estable)
-        _n = max(1, _rpm_t.size // 10)
+        # Extremos = últimas ~0.5 % de muestras: el timeline va por VUELTA, y una parada
+        # rápida son pocas vueltas (09:32: 1 240 de 27 496) → con 10 % caía en el estable.
+        _n = max(3, _rpm_t.size // 200)
         _r0, _r1, _rmax = float(np.median(_rpm_t[:_n])), float(np.median(_rpm_t[-_n:])), float(_rpm_t.max())
         _evt = ("Arranque" if _r0 < 0.5 * _rmax <= _r1 else
                 "Parada" if _r1 < 0.5 * _rmax <= _r0 else "Estado estable")
+        # Estable = ≥ 98 % del máximo robusto; arranque + parada en un solo registro.
+        _rrob = float(np.nanpercentile(_rpm_t, 99.5))
+        _sti = np.flatnonzero(_rpm_t >= 0.98 * _rrob)
+        _ts0 = float(_t_t[_sti[0]]) if _sti.size else float(_t_t[-1])
+        _ts1 = float(_t_t[_sti[-1]]) if _sti.size else float(_t_t[-1])
+        if _evt == "Estado estable" and _r0 < 0.5 * _rmax and _r1 < 0.5 * _rmax and _sti.size:
+            _evt = "Arranque + parada"
+        _tmov = _t_t[_rpm_t > 0.02 * _rrob] if _rpm_t.size else _t_t
+        _tg0 = float(_tmov[0]) if _tmov.size else float(_t_t[0])
+        _tg1 = float(_tmov[-1]) if _tmov.size else float(_t_t[-1])
+        _dur_chips = []
+        if _evt in ("Arranque", "Arranque + parada"):
+            _dur_chips.append(f"subida {max(_ts0 - _tg0, 0):.0f} s")
+        if _sti.size:
+            _dst = _ts1 - _ts0
+            _dur_chips.append(f"estable {_dst / 60:.1f} min" if _dst >= 90 else f"estable {_dst:.0f} s")
+        if _evt in ("Parada", "Arranque + parada"):
+            _dur_chips.append(f"parada {max(_tg1 - _ts1, 0):.0f} s")
         _chs = []
         try:
             from core.analysis.field_capture import manifest_summary, disp_name, _is_kph
@@ -424,6 +444,7 @@ elif src == _SRC_WM:
             f"<span style='{_chip}'>{_rpm_t.min():,.0f} → {_rmax:,.0f} rpm</span>"
             + (f"<span style='{_chip}'>{_fsr:,.0f} muestras/s</span>" if _fsr else "")
             + (f"<span style='{_chip}'>{' · '.join(_chs)}</span>" if _chs else "")
+            + (f"<br><span style='{_chip}'>{' · '.join(_dur_chips)}</span>" if _dur_chips else "")
             + "</div>", unsafe_allow_html=True)
         # ---- Navegador de muestras (System1: «vincular cursores a muestras») ----
         # El paso SOLO decide qué muestras recorren los botones (onda, espectro,
@@ -438,9 +459,13 @@ elif src == _SRC_WM:
         with _n7:
             _stp = st.selectbox("Paso", list(_STEPS), key="nav_step", label_visibility="collapsed")
         _NAV = _nav_samples(_t_t, _rpm_t, *_STEPS[_stp])
-        if SS.get("_nav_sig") != (_nk, _stp):                 # medición/paso nuevo → última muestra
+        if SS.get("_nav_sig") != (_nk, _stp):    # medición/paso nuevo → mitad del estado estable
             SS["_nav_sig"] = (_nk, _stp)
-            SS["nav_i"] = len(_NAV) - 1
+            # La última muestra de un arranque + parada es el rotor casi detenido:
+            # órbita/espectro/onda deben abrir con la máquina operando.
+            _tmid = 0.5 * (_ts0 + _ts1) if _sti.size else None
+            SS["nav_i"] = (int(np.argmin([abs(t_ - _tmid) for t_, _r in _NAV]))
+                           if (_tmid is not None and _NAV) else len(_NAV) - 1)
             SS["nav_play"] = False
         _go = SS.pop("nav_goto_rpm", None)                     # clic en el Bode → muestra más cercana
         if _go is not None and _NAV:
@@ -469,8 +494,11 @@ elif src == _SRC_WM:
                    type="primary", on_click=_nav_toggle, use_container_width=True)
         _ti, _rpm_i = _NAV[_ni]
         SS["_nav_cur_rpm"] = float(_rpm_i)
-        _evt_i = "Arranque" if (_evt == "Arranque" and _rpm_i < 0.97 * _rmax) else (
-            "Parada" if (_evt == "Parada" and _rpm_i < 0.97 * _rmax) else "Estado estable")
+        if _evt == "Arranque + parada":
+            _evt_i = ("Arranque" if _ti < _ts0 else "Parada" if _ti > _ts1 else "Estado estable")
+        else:
+            _evt_i = "Arranque" if (_evt == "Arranque" and _rpm_i < 0.97 * _rmax) else (
+                "Parada" if (_evt == "Parada" and _rpm_i < 0.97 * _rmax) else "Estado estable")
         _n6.markdown(
             f"<div style='font:600 15px IBM Plex Mono,monospace;color:#0b1f3a'>Muestra {_ni + 1} de "
             f"{len(_NAV)} · {_rpm_i:,.0f} rpm · {_ti:.1f} s</div>"
@@ -746,6 +774,95 @@ def _pick_bearing(key):
     return brgs[names.index(sel)]
 
 
+def _run_segments(rpm):
+    """Corrida arranque + parada en un solo registro → índices de cada tramo.
+
+    Estable = rpm ≥ 98 % del máximo robusto (p99.5, ignora vueltas sueltas). Subida =
+    inicio → última vuelta estable; Bajada = primera vuelta estable → fin (ambas
+    incluyen el estado estable para Amp @op). None si no es arranque + parada."""
+    r = np.asarray(rpm, float)
+    n = r.size
+    if n < 60 or not np.isfinite(r).any():
+        return None
+    rmax = float(np.nanpercentile(r, 99.5))
+    st_i = np.flatnonzero(r >= 0.98 * rmax)
+    if not st_i.size or rmax <= 0:
+        return None
+    i0, i1 = int(st_i[0]), int(st_i[-1])
+    k = max(3, n // 200)                      # por vuelta: la parada son pocas vueltas
+    r0, r1 = float(np.nanmedian(r[:k])), float(np.nanmedian(r[-k:]))
+    if not (r0 < 0.5 * rmax and r1 < 0.5 * rmax) or i0 < 20 or (n - 1 - i1) < 20:
+        return None
+    return {"up": (0, i1), "down": (i0, n - 1), "i0": i0, "i1": i1, "rmax": rmax}
+
+
+_TRAMOS = ["Subida", "Bajada", "Ambos"]
+
+
+def _seg_slice(w, tramo=None):
+    """Barrido recortado al tramo elegido (Subida/Bajada). «Ambos» → Subida como
+    curva principal (la bajada se superpone aparte)."""
+    tramo = tramo or st.session_state.get("_sweep_tramo", "Subida")
+    seg = _run_segments(getattr(w, "rpm", []))
+    if seg is None:
+        return w
+    a, b = seg["down"] if tramo == "Bajada" else seg["up"]
+    import dataclasses as _dc
+    return _dc.replace(w, rpm=np.asarray(w.rpm, float)[a:b + 1],
+                       amp=np.asarray(w.amp, float)[a:b + 1],
+                       phase=np.asarray(w.phase, float)[a:b + 1])
+
+
+def _crit_revs(rpm, fc):
+    """Vueltas del tramo dentro de ±20 % de la crítica. Una parada rápida cruza la
+    crítica en pocas vueltas (RK-SIGA-01 09:32: 45 vs 190 en la subida) → la crítica
+    de ese tramo es de baja confianza (< 100 vueltas)."""
+    r = np.asarray(rpm, float)
+    if not fc or not r.size:
+        return 0
+    return int(((r >= 0.8 * fc) & (r <= 1.2 * fc)).sum())
+
+
+_CRIT_MIN_REVS = 100
+
+
+def _seg_crit(rpm, amp, phase, op):
+    """Crítica más prominente de un tramo (mismo binning + detector que el plano
+    hermano del split crítico). Devuelve dict(rpm, amp_peak, q_factor,
+    phase_change_deg, revs) o None."""
+    try:
+        from core.rotordynamics import detect_critical_speeds as _dcs  # noqa: PLC0415
+        r = np.asarray(rpm, float)
+        rb, ab, pb = _bin_sweep(r, amp, phase)
+        cs = _dcs(rpm=rb, amp=ab, phase=pb, measure_raw=rb.size < r.size,
+                  raw=(r, np.asarray(amp, float), np.asarray(phase, float)) if rb.size < r.size else None)
+        cs = [c for c in cs if np.isfinite(getattr(c, "q_factor", np.nan))
+              and 0 < getattr(c, "q_factor", 0) <= 25 and getattr(c, "rpm", 0) < 0.92 * (op or 1e12)]
+        if not cs:
+            return None
+        c = max(cs, key=lambda c: getattr(c, "amp_peak", 0))
+        return {"rpm": float(c.rpm), "amp_peak": float(c.amp_peak), "q_factor": float(c.q_factor),
+                "phase_change_deg": float(getattr(c, "phase_change_deg", 0) or 0),
+                "revs": _crit_revs(r, float(c.rpm))}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _seg_down_overlay(sw_label, thr):
+    """Curva de la Bajada (para «Ambos»): vector compensado con el mismo giro lento,
+    bandas de 20 rpm (la parada trae pocas vueltas por banda). (rpm, amp, fase,
+    amp_c, fase_c, rpm_raw) o None."""
+    w = next((x for x in rec.sweeps if x.label == sw_label), None)
+    if w is None or _run_segments(w.rpm) is None:
+        return None
+    d = _seg_slice(w, "Bajada")
+    a, p = np.asarray(d.amp, float), np.asarray(d.phase, float)
+    if thr:
+        a, p, *_ = _runout_comp(d.rpm, d.amp, d.phase, thr)
+    rr, aa, pp = _vec_smooth(d.rpm, a, p, bin_rpm=20.0)
+    return rr, aa, pp, a, p, np.asarray(d.rpm, float)
+
+
 def _pick_sweep(key):
     if not rec.sweeps:
         return None
@@ -755,9 +872,31 @@ def _pick_sweep(key):
     _prev = st.session_state.get("_sweep_shared")
     if key not in st.session_state and _prev in names:
         st.session_state[key] = _prev
-    sel = st.selectbox("Barrido (Bode/Polar)", names, key=key)
+    _seg = _run_segments(rec.sweeps[0].rpm)
+    if _seg is not None:
+        _c1, _c2 = st.columns([3, 2], vertical_alignment="bottom")
+    else:
+        _c1 = st.container()
+    with _c1:
+        sel = st.selectbox("Barrido (Bode/Polar)", names, key=key)
     st.session_state["_sweep_shared"] = sel
-    return rec.sweeps[names.index(sel)]
+    w = rec.sweeps[names.index(sel)]
+    if _seg is None:
+        st.session_state["_sweep_tramo"] = "Subida"
+        st.session_state["_sweep_seg"] = None
+        return w
+    # Tramo compartido Bode ↔ Polar (estado propio: el widget se pierde al cambiar de vista)
+    _tk = f"{key}_tramo"
+    if _tk not in st.session_state:
+        st.session_state[_tk] = st.session_state.get("_sweep_tramo", "Subida")
+    with _c2:
+        _tr = st.segmented_control("Tramo", _TRAMOS, key=_tk,
+                                   help="Corrida arranque + parada: cada tramo tiene su propia "
+                                        "crítica. Mezclarlos aplana el pico (histéresis de la "
+                                        "parada). Default Subida.") or "Subida"
+    st.session_state["_sweep_tramo"] = _tr
+    st.session_state["_sweep_seg"] = _seg
+    return _seg_slice(w, _tr)
 
 
 def _runout_comp(rpm, amp, phase, sr_thr):
@@ -3583,14 +3722,27 @@ elif view == "Shaft Centerline":
                           mode="lines", line=dict(color=c, width=1, dash="dot"),
                           hoverinfo="skip", showlegend=False))
         # recorrido reposo→velocidad coloreado por rpm
+        # Arranque + parada: la subida (+ estable) en color por rpm; la parada punteada
+        # aparte (sin esto las dos trayectorias se enciman y no se distingue cuál es cuál).
+        _scseg = _run_segments(_sp) if (_sp.size and np.size(_px) == _sp.size) else None
+        _ie = (_scseg["i1"] + 1) if _scseg else np.size(_px)
         if _sp.size and np.isfinite(_sp).any():
-            fig.add_trace(go.Scatter(x=_px, y=_py, mode="markers",
-                          marker=dict(color=_sp, colorscale="Turbo", size=4,
+            fig.add_trace(go.Scatter(x=_px[:_ie], y=_py[:_ie], mode="markers",
+                          marker=dict(color=_sp[:_ie], colorscale="Turbo", size=4,
+                                      cmin=float(np.nanmin(_sp)), cmax=float(np.nanmax(_sp)),
                                       showscale=True, colorbar=dict(title="rpm", thickness=12)),
                           hovertemplate="H %{x:.2f} · V %{y:.2f} " + _gu + " · %{marker.color:.0f} rpm<extra></extra>",
-                          showlegend=False))
-        fig.add_trace(go.Scatter(x=_px, y=_py, mode="lines",
+                          name="subida", showlegend=False))
+        fig.add_trace(go.Scatter(x=_px[:_ie], y=_py[:_ie], mode="lines",
                       line=dict(color="#94a3b8", width=0.9), hoverinfo="skip", showlegend=False))
+        if _scseg:
+            fig.add_trace(go.Scatter(x=_px[_scseg["i1"]:], y=_py[_scseg["i1"]:], mode="lines",
+                          line=dict(color="#2f6fb0", width=1.6, dash="dot"), name="parada",
+                          customdata=_sp[_scseg["i1"]:],
+                          hovertemplate="parada · H %{x:.2f} · V %{y:.2f} " + _gu
+                                        + " · %{customdata:.0f} rpm<extra></extra>"))
+            fig.add_annotation(x=float(_px[-1]), y=float(_py[-1]), text="fin parada", showarrow=False,
+                               yshift=12, font=dict(size=10, color="#2f6fb0"))
         # centro del cojinete + flecha de carga (hacia abajo) + reposo (fondo)
         fig.add_trace(go.Scatter(x=[0], y=[0], mode="markers+text",
                       marker=dict(color="#64748b", size=8, symbol="cross-thin",
@@ -3785,6 +3937,35 @@ elif view == "Bode":
         fig.add_trace(go.Scatter(x=_ra, y=_as, mode="lines", showlegend=False,
                                  line=dict(color=_AMBER, width=2.4, shape="spline",
                                            smoothing=0.6)), row=2, col=1)
+        # --- Tramo (corrida arranque + parada) ---
+        _tramo = SS.get("_sweep_tramo", "Subida") if SS.get("_sweep_seg") else ""
+        _dn_ov = _dn_c = None
+        if _tramo == "Ambos":
+            _srv0 = SS.get("_srvec_bode")
+            _dn_ov = _seg_down_overlay(sw.label, _srv0["thr"] if _srv0 else None)
+            if _dn_ov is not None and _dn_ov[0].size >= 3:
+                _dr, _da, _dpw, _dac, _dpc, _drr = _dn_ov
+                _dps = _unwrap_phase(_dr, _dpw)
+                if len(_ps) and len(_dps):        # misma ventana de 360° que la subida
+                    _dps = _dps + 360.0 * round((float(_ps[-1]) - float(_dps[-1])) / 360.0)
+                fig.data[-2].name = "Subida"
+                fig.add_trace(go.Scatter(x=_dr, y=_dps, mode="lines", name="Bajada",
+                                         line=dict(color="#2f6fb0", width=1.8, dash="dash")),
+                              row=1, col=1)
+                fig.add_trace(go.Scatter(x=_dr, y=_da, mode="lines", showlegend=False,
+                                         line=dict(color="#2f6fb0", width=1.8, dash="dash")),
+                              row=2, col=1)
+                _dn_c = _seg_crit(_drr, _dac, _dpc, op)
+                if _dn_c:
+                    _lowd = _dn_c["revs"] < _CRIT_MIN_REVS
+                    fig.add_vline(x=_dn_c["rpm"], line=dict(color="#2f6fb0", width=1, dash="dot"),
+                                  row=2, col=1)
+                    fig.add_annotation(x=_dn_c["rpm"], xref="x2", yref="y2 domain", y=0.06,
+                                       xshift=4, xanchor="left", showarrow=False,
+                                       text=(("≈ " if _lowd else "") + f"fc {_dn_c['rpm']:.0f} · AF "
+                                             f"{_dn_c['q_factor']:.1f}"
+                                             + (f" · baja confianza ({_dn_c['revs']} vueltas)" if _lowd else "")),
+                                       font=dict(size=9.5, color="#2f6fb0"))
         _cmp = _saved_sweeps("bode", sw.label, "bode")
         for _ci, _cs in enumerate(_cmp):
             if _cs["rpm"].size < 3:
@@ -3896,17 +4077,25 @@ elif view == "Bode":
         _srv = st.session_state.get("_srvec_bode")
         _box = [f"<b>Amp @op</b> {_amp_op:.1f} {unit}",
                 f"<b>Zona ISO</b> {zone}"]
+        _seg_lbl = {"Subida": " subida", "Bajada": " bajada", "Ambos": " subida"}.get(_tramo, "")
         if _showc:
             _c0 = _showc[0]
             _mg = (op - _c0["rpm"]) / op * 100.0 if op else 0.0
             _afs = (f"{_c0['q_factor']:.1f}" if _c0["q_factor"] > 0 else "~") + \
                    (f"/{_c0['af_ac']:.1f}" if _c0["af_ac"] > 0 else "")
             _ct = "" if _c0["confirmed"] else " (candidata, baja confianza)"
-            _box.append(f"<b>Ncrit</b>{_ct} {_c0['rpm']:.0f} rpm · AF {_afs}")
+            _nrev = _crit_revs(sw.rpm, _c0["rpm"])
+            if _c0["confirmed"] and _nrev < _CRIT_MIN_REVS:
+                _ct = f" ≈ (baja confianza: {_nrev} vueltas)"
+            _box.append(f"<b>Ncrit{_seg_lbl}</b>{_ct} {_c0['rpm']:.0f} rpm · AF {_afs}")
             _box.append(f"<b>Δφ modo</b> {_c0['phase_change_deg']:.0f}°")
             _box.append(f"<b>Margen a op</b> {_mg:+.0f}%")
         else:
-            _box.append("<b>Ncrit</b> no resuelta en el rango barrido")
+            _box.append(f"<b>Ncrit{_seg_lbl}</b> no resuelta en el rango barrido")
+        if _dn_c:
+            _lowd = _dn_c["revs"] < _CRIT_MIN_REVS
+            _box.append(f"<b>Ncrit bajada</b> {'≈ ' if _lowd else ''}{_dn_c['rpm']:.0f} rpm · "
+                        f"AF {_dn_c['q_factor']:.1f}" + (" · baja confianza" if _lowd else ""))
         _box.append("<b>Forma modal</b> → vista Deflexión del eje")
         if _srv:
             _box.append(f"<b>Giro lento</b> {_srv['mag']:.1f} {_srv['unit']} ∠{_srv['ang']:.0f}°")
@@ -3918,8 +4107,8 @@ elif view == "Bode":
                            font=dict(size=10, color="#1e293b"),
                            bgcolor="rgba(244,249,255,0.94)",
                            bordercolor="#2f6fb0", borderwidth=1.2, borderpad=6)
-        _figb = _layout(fig, f"Bode · {sw.label}", h=560)
-        if _cmp:
+        _figb = _layout(fig, f"Bode · {sw.label}" + (f" · {_tramo}" if _tramo else ""), h=560)
+        if _cmp or _dn_c is not None or _dn_ov is not None:
             _figb.update_layout(showlegend=True,
                                 legend=dict(orientation="h", y=1.07, x=0,
                                             font=dict(size=10)))
@@ -3955,6 +4144,24 @@ elif view == "Bode":
         else:
             st.plotly_chart(_figb, use_container_width=True, config=_NOBAR)
         _download_fig_button(fig, _vfile(f"Bode {sw.label}"), key="bode")
+        if _tramo in ("Subida", "Bajada"):
+            _oth_t = "Bajada" if _tramo == "Subida" else "Subida"
+            _wf = next((x for x in rec.sweeps if x.label == sw.label), None)
+            _ot = _seg_slice(_wf, _oth_t) if _wf is not None else None
+            _ot_c = None
+            if _ot is not None:
+                _srv1 = SS.get("_srvec_bode")
+                _oa, _op_ = np.asarray(_ot.amp, float), np.asarray(_ot.phase, float)
+                if _srv1:
+                    _oa, _op_, *_ = _runout_comp(_ot.rpm, _ot.amp, _ot.phase, _srv1["thr"])
+                _ot_c = _seg_crit(_ot.rpm, _oa, _op_, op)
+            if _ot_c:
+                _lo2 = _ot_c["revs"] < _CRIT_MIN_REVS
+                st.caption(f"Corrida arranque + parada · mostrando **{_tramo}**. {_oth_t}: crítica "
+                           f"{'≈ ' if _lo2 else ''}{_ot_c['rpm']:.0f} rpm · AF {_ot_c['q_factor']:.1f}"
+                           + (f" — **baja confianza**: cruzó la crítica en {_ot_c['revs']} vueltas "
+                              f"(parada rápida; para medirla, parada de ≥ 60 s)." if _lo2 else ".")
+                           + " Tramo «Ambos» = las dos curvas.")
 
         # --- Split crítico (plano Y vs X) + forma modal / precarga (Bently 5-10) ---
         import re as _re2
@@ -3964,7 +4171,7 @@ elif view == "Bode":
             _oth = "Y" if _pl == "X" else "X"
             # sondas a 45° → los planos son Y / X de la sonda, no vertical/horizontal
             _plane = {"X": f"X ({_bn2}XD)", "Y": f"Y ({_bn2}YD)"}
-            _sib = next((w for w in getattr(rec, "sweeps", [])
+            _sib = next((_seg_slice(w) for w in getattr(rec, "sweeps", [])
                          if _re2.match(rf"\s*{_bn2}\s*{_oth}", (w.label or "").upper())),
                         None)
             _sib_ncr = 0.0
@@ -4036,8 +4243,10 @@ elif view == "Bode":
                                       sensor_id=_sw.label,
                                       captured_at=getattr(_sw, "captured_at", ""))
         _cap = (getattr(sw, "captured_at", "") or "")[:10]
+        _tsuf = (f" · {SS.get('_sweep_tramo', 'Subida')}".replace("Ambos", "Subida")
+                 if SS.get("_sweep_seg") else "")
         _save_snapshot_ui(_mk_bode, key=f"bode_{sw.label}", default_rpm=float(op),
-                          default_label=(f"{sw.label} · {_cap}" if _cap else ""))
+                          default_label=(f"{sw.label} · {_cap}{_tsuf}" if _cap else ""))
         _diag_panel(diag, zone, zc)
 
 elif view == "Polar":
@@ -4082,10 +4291,21 @@ elif view == "Polar":
         # entre todos los cojinetes de la misma sección en esta captura → 1XD y
         # 2XD (turbina) comparten escala; 5/6 (generador) comparten la suya.
         _sec = _bearing_section(cur_iid, sw.label)
-        _sec_hi = _section_rad_max(cur_iid, getattr(rec, "sweeps", []), _sec)
+        _sec_hi = _section_rad_max(cur_iid, [_seg_slice(w) for w in getattr(rec, "sweeps", [])], _sec)
         _data_hi = float(np.nanmax(_ar)) if len(_ar) else 0.0
         _rad_hi = max(_sec_hi, _data_hi, 1.0)
         _polar_gradient_line(fig, _ar, _pr, _rr, width=1.9)
+        _tramo_p = SS.get("_sweep_tramo", "Subida") if SS.get("_sweep_seg") else ""
+        _pdn = False
+        if _tramo_p == "Ambos":
+            _srvp = SS.get("_srvec_polar")
+            _dnp = _seg_down_overlay(sw.label, _srvp["thr"] if _srvp else None)
+            if _dnp is not None and _dnp[0].size >= 3:
+                fig.add_trace(go.Scatterpolar(r=_dnp[1], theta=_dnp[2], mode="lines", name="Bajada",
+                                              line=dict(color="#2f6fb0", width=1.6, dash="dash"),
+                                              hovertemplate="Bajada · %{r:.2f} ∠%{theta:.0f}°<extra></extra>"))
+                _rad_hi = max(_rad_hi, float(np.nanmax(_dnp[1])))
+                _pdn = True
         _cmpp = _saved_sweeps("polar", sw.label, "polar")
         for _ci, _cs in enumerate(_cmpp):
             if _cs["rpm"].size < 3:
@@ -4150,7 +4370,7 @@ elif view == "Polar":
             _fwd = None
             if _ncr > 0 and _rlow > 0:
                 try:
-                    _fwd = _forward_heavy(sw, getattr(rec, "sweeps", []), _angx, _angy,
+                    _fwd = _forward_heavy(sw, [_seg_slice(w) for w in getattr(rec, "sweeps", [])], _angx, _angy,
                                           _ccw_mach, [_rlow, _ncr])
                 except Exception:  # noqa: BLE001
                     _fwd = None
@@ -4208,8 +4428,9 @@ elif view == "Polar":
                     text=[f"Ncrit {_cr0:.0f}"], textposition="bottom center",
                     textfont=dict(size=9, color="#dc3545"), hoverinfo="skip", showlegend=False))
         fig.update_layout(template="plotly_white", height=560,
-                          title=dict(text=f"Polar · {sw.label}", font=dict(size=15)),
-                          font=dict(family="IBM Plex Sans"), showlegend=bool(_cmpp),
+                          title=dict(text=f"Polar · {sw.label}" + (f" · {_tramo_p}" if _tramo_p else ""),
+                                     font=dict(size=15)),
+                          font=dict(family="IBM Plex Sans"), showlegend=bool(_cmpp) or _pdn,
                           legend=dict(orientation="h", y=1.08, x=0, font=dict(size=10)),
                           polar=dict(
                               angularaxis=dict(direction=_pdir, rotation=_rot0,
@@ -4255,6 +4476,12 @@ elif view == "Polar":
                 "barrido. (En 6X/6Y la crítica ~1015 rpm sí cae y por eso ahí sí se "
                 "marcan.)")
         _download_fig_button(fig, _vfile(f"Polar {sw.label}"), key="polar")
+        if _tramo_p:
+            _pc0 = (s.get("criticals") or [{}])[0].get("rpm") if s.get("criticals") else None
+            _nr = _crit_revs(sw.rpm, float(_pc0)) if _pc0 else 0
+            st.caption(f"Corrida arranque + parada · tramo **{_tramo_p}**"
+                       + (" (curva continua = subida, punteada = bajada)" if _pdn else "")
+                       + (f". ⚠ Crítica con baja confianza: {_nr} vueltas la cruzan." if (_pc0 and _nr < _CRIT_MIN_REVS) else "."))
 
         def _mk_polar(_iid, _op, _lbl, _sw=sw, _u=unit, _a=_ampc, _p=_phc,
                       _crit=s.get("criticals") or []):
@@ -4281,8 +4508,10 @@ elif view == "Polar":
                                        sensor_id=_sw.label,
                                        captured_at=getattr(_sw, "captured_at", ""))
         _cap = (getattr(sw, "captured_at", "") or "")[:10]
+        _tsuf = (f" · {SS.get('_sweep_tramo', 'Subida')}".replace("Ambos", "Subida")
+                 if SS.get("_sweep_seg") else "")
         _save_snapshot_ui(_mk_polar, key=f"polar_{sw.label}", default_rpm=float(op),
-                          default_label=(f"{sw.label} · {_cap}" if _cap else ""))
+                          default_label=(f"{sw.label} · {_cap}{_tsuf}" if _cap else ""))
         _sec_txt = _sec_name("1" if _sec == "driver" else "5",
                              (("turbina" if _sec == "driver" else "generador") if _is_sgt_rec
                               else ("conductora" if _sec == "driver" else "conducida")))
