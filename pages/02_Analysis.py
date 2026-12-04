@@ -1742,6 +1742,22 @@ def _view_saved_bode(kind="bode", key="bode_hist"):
             st.caption(" · ".join(_bits))
 
 
+def _op_amp_steady(rpm, amp, phase, op):
+    """Amplitud 1X a la velocidad de operación = mediana VECTORIAL de todas las vueltas
+    dentro de ±2 % de op (estado estable). Antes se interpolaba la curva en op y caía en
+    1–2 vueltas sueltas del rpm máximo (cuantizado): rotor kit 09:32 → Y 4.3 / X 1.0 mil
+    cuando el estable era 3.3 / 2.1."""
+    r = np.asarray(rpm, float); a = np.asarray(amp, float); p = np.asarray(phase, float)
+    if not r.size or not op:
+        return 0.0
+    m = np.isfinite(r) & np.isfinite(a) & np.isfinite(p) & (np.abs(r - op) <= 0.02 * op)
+    if m.sum() < 5:
+        k = int(np.nanargmin(np.abs(r - op)))
+        return float(a[k])
+    z = a[m] * np.exp(1j * np.radians(p[m]))
+    return float(abs(np.median(z.real) + 1j * np.median(z.imag)))
+
+
 def _sweep_controls(sw, key):
     rpm = np.asarray(sw.rpm, float)
     amp_c = np.asarray(sw.amp, float); phase_c = np.asarray(sw.phase, float)
@@ -3434,10 +3450,14 @@ elif view == "Shaft Centerline":
 
             # --- giro lento (slow roll): stepper estilo Bently (fecha·hora·rpm) ---
             if _is_gap and _nwin >= 2:
-                if _has_spd:  # default = última muestra ≤ 8% del rango de rpm
+                if _has_spd:  # default = última muestra del giro lento INICIAL (≤ 8% del rango)
                     _smin, _smax = float(np.nanmin(_spraw)), float(np.nanmax(_spraw))
-                    _cand = np.where(np.isfinite(_spraw) & (_spraw <= _smin + 0.08 * (_smax - _smin)))[0]
-                    _sr_def = int(_cand[-1]) if _cand.size else 0
+                    _low = np.isfinite(_spraw) & (_spraw <= _smin + 0.08 * (_smax - _smin))
+                    # Solo el primer tramo lento contiguo: en una corrida arranque + parada
+                    # la última muestra lenta es el final de la parada y el promedio 0..sel
+                    # se tragaba toda la corrida (reposo ≈ operación → ascenso ≈ 0).
+                    _sr_def = (int(np.argmax(~_low)) - 1 if (~_low).any() else _low.size - 1) if _low[0] else 0
+                    _sr_def = max(_sr_def, 0)
                 else:
                     _sr_def = 0
                 _sel = int(st.number_input(
@@ -3872,7 +3892,7 @@ elif view == "Bode":
         fig.update_yaxes(title=f"Amplitud ({unit})", rangemode="tozero", row=2, col=1)
         fig.update_xaxes(title="Velocidad (rpm)", row=2, col=1)
         # --- Caja de lectura automática (clase mundial, Bently 5-4) ---
-        _amp_op = (float(np.interp(op, _sr, _sa)) if _sr.size else 0.0)
+        _amp_op = _op_amp_steady(sw.rpm, _ampc, _phc, op)
         _srv = st.session_state.get("_srvec_bode")
         _box = [f"<b>Amp @op</b> {_amp_op:.1f} {unit}",
                 f"<b>Zona ISO</b> {zone}"]
@@ -3998,7 +4018,7 @@ elif view == "Bode":
             _pv = np.asarray(_p, float)
             _o = np.argsort(_r)
             _rs, _as_, _ps = _r[_o], _av[_o], _pv[_o]
-            _amp_op = float(np.interp(_op, _rs, _as_)) if _rs.size else 0.0
+            _amp_op = _op_amp_steady(_rs, _as_, _ps, _op) if _rs.size else 0.0
             _ph_op = float(np.interp(_op, _rs, _ps)) if _rs.size else 0.0
             ent = {"sensor_label": _sw.label, "amp_at_op": _amp_op,
                    "phase_at_op": _ph_op, "amp_unit": _u, "phase_unit": "deg",
@@ -4243,7 +4263,7 @@ elif view == "Polar":
             _pv = np.asarray(_p, float)
             _o = np.argsort(_r)
             _rs, _as_, _ps = _r[_o], _av[_o], _pv[_o]
-            _amp_op = float(np.interp(_op, _rs, _as_)) if _rs.size else 0.0
+            _amp_op = _op_amp_steady(_rs, _as_, _ps, _op) if _rs.size else 0.0
             _ph_op = float(np.interp(_op, _rs, _ps)) if _rs.size else 0.0
             ent = {"sensor_label": _sw.label, "amp_at_op": _amp_op,
                    "phase_at_op": _ph_op, "amp_unit": _u, "phase_unit": "deg",

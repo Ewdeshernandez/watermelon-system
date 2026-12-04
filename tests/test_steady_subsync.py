@@ -199,3 +199,15 @@ def test_1x_beat_detected_only_with_near_sync_component():
     b = detect_1x_beat(t, np.abs(z), rpm)
     assert b["found"] and abs(b["delta"] - delta) < 0.0006
     assert not detect_1x_beat(t, np.full(t.size, 2.0) + 0.002 * t, rpm)["found"]   # 1X liso
+
+
+def test_1x_beat_span_is_one_contiguous_stretch_not_whole_run():
+    """Arranque + estado estable + parada: el tramo marcado no debe tragarse el estable."""
+    import numpy as np
+    from core.spectrum_diagnostics import detect_1x_beat
+    t = np.arange(0, 200, 0.02)
+    rpm = np.interp(t, [0, 80, 160, 200], [2000, 10000, 10000, 3000])
+    phase = np.cumsum(rpm / 60.0) * 0.02 * 2 * np.pi
+    z = 2.0 + 1.2 * np.exp(-1j * 0.0025 * phase)
+    b = detect_1x_beat(t, np.abs(z), rpm)
+    assert b["found"] and b["t1"] < 100 and b["t0"] < 20
