@@ -41,7 +41,7 @@ def test_registry_loads_admins_and_specialists():
     admins = list_admins()
     specialists = list_specialists()
     assert len(admins) >= 1, "Debe existir al menos 1 admin (Ewdes)"
-    assert len(specialists) >= 2, "Debe haber 2 specialists (Jessica + Natalia)"
+    assert len(specialists) >= 2, "Debe haber al menos 2 specialists"
 
 
 def test_registry_loads_clients():
@@ -69,16 +69,16 @@ def test_resolve_phone_admin_ewdes():
     assert scope.email == "ehernandez@sigasas.com"
 
 
-def test_resolve_phone_specialist_jessica():
-    scope = resolve_by_phone("573106776206")
-    assert scope.role == "specialist"
-    assert "jsuarez" in scope.email
-
-
-def test_resolve_phone_specialist_natalia():
-    scope = resolve_by_phone("573219826271")
-    assert scope.role == "specialist"
-    assert "nlopez" in scope.email
+def test_resolve_phone_every_specialist():
+    """Cada specialist del registro se resuelve por su WhatsApp (sin nombres fijos)."""
+    reload_registry()
+    specialists = list_specialists()
+    assert specialists
+    for sp in specialists:
+        for phone in sp.get("whatsapp_numbers") or []:
+            scope = resolve_by_phone(phone)
+            assert scope.role == "specialist", (sp.get("name"), phone)
+            assert scope.email == (sp.get("email") or "").lower()
 
 
 def test_resolve_phone_unknown_returns_unauthorized():
