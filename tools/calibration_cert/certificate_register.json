@@ -1,0 +1,14 @@
+{
+  "12K027YU|2026-05-21": {
+    "cert_no": "SGA-US-CAL-2026-0001",
+    "seq": 1,
+    "year": "2026",
+    "uut_model": "ADRE 408 DSPi",
+    "uut_serial": "12K027YU",
+    "cal_date": "2026-05-21",
+    "issued": "2026-09-17",
+    "result": "PASS",
+    "max_deviation_pct": 0.71,
+    "assigned_at": "2026-09-17T08:03:07"
+  }
+}
