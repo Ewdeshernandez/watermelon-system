@@ -6,7 +6,8 @@
 #   pip install -r requirements-api-minimal.txt
 #   uvicorn api.app:app --host 0.0.0.0 --port 8000
 
-fastapi>=0.110.0
+# 2026-12-04: pin — fastapi nuevo trae telemetría que revienta (get_logger TypeError) → 500 en TODO y Live caído.
+fastapi==0.115.4
 uvicorn[standard]>=0.27.0
 pydantic>=2.0.0
 numpy>=1.24.0
