@@ -1,0 +1,66 @@
+# Versiones EXACTAS del servicio watermelon-api en Render (Python 3.14.3).
+# Tomadas del log de build del deploy ce84765 (2026-12-04), que funciona.
+# requirements-api-minimal.txt las aplica con "-c" → un redeploy NUNCA vuelve
+# a resolver versiones nuevas por su cuenta (caída Live SGT300B 2026-12-04:
+# fastapi sin pin trajo una telemetría que tiraba 500 en cada request).
+# Para subir una versión: cambiarla AQUÍ, correr el workflow "API smoke"
+# (o local: tools/api_smoke.py) y recién ahí push a main.
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+contourpy==1.4.0
+cryptography==51.0.1
+cssselect2==0.10.1
+cycler==0.12.1
+deprecation==2.1.0
+fastapi==0.115.4
+fonttools==4.69.1
+h11==0.16.0
+h2==4.4.1
+hpack==4.2.0
+httpcore==1.0.9
+httptools==0.9.0
+httpx==0.28.1
+hyperframe==6.1.0
+idna==3.21
+kiwisolver==1.5.1
+lxml==6.2.1
+matplotlib==3.11.2
+multidict==7.2.1
+narwhals==2.30.0
+numpy==2.5.5
+packaging==26.4
+pandas==3.1.2
+pillow==13.0.0
+plotly==6.1.1
+postgrest==2.34.1
+propcache==0.5.4
+pycparser==3.12
+pydantic==2.14.4
+pydantic-core==2.50.5
+pyjwt==2.15.1
+pyparsing==3.3.3
+python-dateutil==4.0.0
+python-dotenv==1.2.4
+pyyaml==6.0.4
+realtime==2.34.1
+reportlab==5.1.3
+starlette==0.41.3
+storage3==2.34.1
+supabase==2.34.1
+supabase-auth==2.34.1
+supabase-functions==2.34.1
+svglib==2.5.0
+tinycss2==1.5.1
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+uvicorn==0.55.0
+uvloop==0.23.0
+watchfiles==1.3.0
+webencodings==0.6.1
+websockets==15.0.1
+yarl==1.25.1
