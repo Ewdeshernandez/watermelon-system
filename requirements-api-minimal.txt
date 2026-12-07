@@ -5,23 +5,28 @@
 # Para correr el API standalone:
 #   pip install -r requirements-api-minimal.txt
 #   uvicorn api.app:app --host 0.0.0.0 --port 8000
+#
+# TODAS las versiones (incluidas transitivas) quedan fijadas por el lock.
+# Cambiar versiones SOLO en requirements-api-lock.txt (ver su cabecera).
+-c requirements-api-lock.txt
 
-# 2026-12-04: pin — fastapi nuevo trae telemetría que revienta (get_logger TypeError) → 500 en TODO y Live caído.
-fastapi==0.115.4
-uvicorn[standard]>=0.27.0
-pydantic>=2.0.0
-numpy>=1.24.0
-pandas>=2.0.0
+# 2026-12-04: fastapi nuevo trae telemetría que revienta (get_logger TypeError)
+# → 500 en TODO y Live caído. Versión fijada en el lock.
+fastapi
+uvicorn[standard]
+pydantic
+numpy
+pandas
 # Ciclo 19: la API necesita Supabase para acceder al archivo de reportes
 # (mismo bucket que usa la app Streamlit).
-supabase>=2.0.0
+supabase
 # 2026-11-23 — Reporte de condición en PDF desde la API (/v1/assets/{id}/report-pdf):
 # la app móvil lo pide para que su reporte sea COPIA EXACTA del de la web. Mismas
 # versiones que requirements.txt. Sin estas libs el reporte fallaba en silencio y la
 # app caía a su PDF propio.
-reportlab>=4.0.0
-svglib>=1.5.1
-plotly==6.1.1
+reportlab
+svglib
+plotly
 # Gráficas del PDF con matplotlib (en proceso). kaleido abría un Chromium por
 # gráfica (~600 MB de pico) y tumbaba la API de 512 MB (2026-11-23) → retirado.
-matplotlib>=3.7.0
+matplotlib

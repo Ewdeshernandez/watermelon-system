@@ -1,0 +1,40 @@
+name: API smoke
+
+# Installs the API exactly as Render does (same Python, same locked versions)
+# and checks that health/docs/ingest answer. Catches a broken dependency or
+# import BEFORE it takes Live down (2026-12-04 outage).
+on:
+  push:
+    branches: [main, field-live-skin]
+    paths:
+      - "api/**"
+      - "core/**"
+      - "requirements-api-minimal.txt"
+      - "requirements-api-lock.txt"
+      - "tools/api_smoke.py"
+      - ".github/workflows/api-smoke.yml"
+  pull_request:
+    paths:
+      - "api/**"
+      - "core/**"
+      - "requirements-api-minimal.txt"
+      - "requirements-api-lock.txt"
+      - "tools/api_smoke.py"
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # Must match PYTHON_VERSION of the watermelon-api service on Render.
+          python-version: "3.14.3"
+      - name: Install (same command as Render build)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-api-minimal.txt
+      - name: Smoke + lock check
+        run: python tools/api_smoke.py --check-lock
