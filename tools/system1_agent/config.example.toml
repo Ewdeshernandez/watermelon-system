@@ -20,6 +20,16 @@ url = "https://yxeqwkhybueelmkrdkgq.supabase.co"
 service_key = "PONER_SERVICE_ROLE_KEY_AQUI"
 
 # ---------------------------------------------------------------------
+# Buffer local (spool): cada captura se guarda en data/spool/ ANTES de subir.
+# Con internet caído se acumulan y suben solas (más viejas primero) al volver.
+# Opcional: estos son los defaults.
+# ---------------------------------------------------------------------
+[spool]
+max_mb = 2048        # tope de disco; al pasarlo se descartan las más viejas
+max_attempts = 20    # un archivo que falla N veces va a data/spool/_failed/
+stop_after = 2       # fallos seguidos que cortan el ciclo (red caída)
+
+# ---------------------------------------------------------------------
 # DemoReader (para probar el pipeline sin la DB real): python s1_agent.py --demo --once
 # ---------------------------------------------------------------------
 [demo]
