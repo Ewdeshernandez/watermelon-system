@@ -14,6 +14,10 @@ Diseño:
   • Incremental: guarda en SQLite el último captured_at por punto → solo sube
     lo nuevo. Barato para correr cada hora.
   • Idempotente: x-upsert en Storage; reintentar no duplica.
+  • Buffer local (spool): toda captura nueva se escribe PRIMERO a disco
+    (data/spool/) y recién después se sube, del más viejo al más nuevo. Si se
+    cae internet, las capturas horarias se acumulan y suben solas al volver —
+    antes solo sobrevivía el último set (el share de la VM se sobrescribe).
   • Dos readers:
       - DemoReader     → genera capturas sintéticas (probar TODO el pipeline
                          sin DB real).
@@ -50,6 +54,10 @@ except ModuleNotFoundError:  # pragma: no cover
 
 HERE = Path(__file__).resolve().parent
 STATE_DB = HERE / "data" / "agent_state.db"
+SPOOL_DIR = HERE / "data" / "spool"
+SPOOL_MAX_MB = 2048          # tope de disco del spool (se descartan los más viejos)
+SPOOL_MAX_ATTEMPTS = 20      # tras N fallos un archivo va a spool/_failed/
+SPOOL_STOP_AFTER = 2         # fallos seguidos que cortan el drenado (red caída)
 LOG_DIR = HERE / "logs"
 BUCKET = "dynamic_raw"
 
@@ -95,8 +103,29 @@ def _open_state() -> sqlite3.Connection:
     conn.execute("""CREATE TABLE IF NOT EXISTS uploads(
         remote_key TEXT PRIMARY KEY, uploaded_at TEXT,
         status TEXT, error TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS spool_attempts(
+        remote_key TEXT PRIMARY KEY, attempts INTEGER, last_error TEXT)""")
     conn.commit()
     return conn
+
+
+def _bump_attempts(key: str, error: str) -> int:
+    conn = _open_state()
+    conn.execute("""INSERT INTO spool_attempts(remote_key,attempts,last_error)
+        VALUES(?,1,?) ON CONFLICT(remote_key) DO UPDATE SET
+        attempts=attempts+1, last_error=excluded.last_error""", (key, error))
+    n = conn.execute("SELECT attempts FROM spool_attempts WHERE remote_key=?",
+                     (key,)).fetchone()[0]
+    conn.commit()
+    conn.close()
+    return int(n)
+
+
+def _clear_attempts(key: str) -> None:
+    conn = _open_state()
+    conn.execute("DELETE FROM spool_attempts WHERE remote_key=?", (key,))
+    conn.commit()
+    conn.close()
 
 
 def get_last(point: str) -> Optional[str]:
@@ -569,14 +598,106 @@ def _supabase(cfg: dict):
     return create_client(url, key)
 
 
-def upload_capture(client, cap: RawCapture) -> str:
+def remote_key(cap: RawCapture) -> str:
     safe_pt = "".join(c for c in cap.point if c.isalnum() or c in "-_") or "PT"
     ts = cap.captured_at.astimezone(timezone.utc)
-    key = f"{cap.asset}/{ts:%Y%m%d}/{ts:%H%M%S}__{safe_pt}.csv"
+    return f"{cap.asset}/{ts:%Y%m%d}/{ts:%H%M%S}__{safe_pt}.csv"
+
+
+def _upload_bytes(client, key: str, data: bytes) -> None:
     client.storage.from_(BUCKET).upload(
-        key, cap.to_csv().encode("utf-8"),
-        file_options={"content-type": "text/csv", "x-upsert": "true"})
+        key, data, file_options={"content-type": "text/csv", "x-upsert": "true"})
+
+
+def upload_capture(client, cap: RawCapture) -> str:
+    key = remote_key(cap)
+    _upload_bytes(client, key, cap.to_csv().encode("utf-8"))
     return key
+
+
+# =========================================================
+# SPOOL (buffer local en disco)
+# =========================================================
+def _spool_files() -> List[Path]:
+    """Pendientes, del más viejo al más nuevo. El path relativo ES la clave
+    remota (asset/YYYYMMDD/HHMMSS__PT.csv) → ordenar por fecha/hora de captura."""
+    if not SPOOL_DIR.exists():
+        return []
+    files = [f for f in SPOOL_DIR.rglob("*.csv")
+             if "_failed" not in f.relative_to(SPOOL_DIR).parts]
+    return sorted(files, key=lambda f: (f.parent.name, f.name, f.parent.parent.name))
+
+
+def _key_of(f: Path) -> str:
+    return f.relative_to(SPOOL_DIR).as_posix()
+
+
+def spool_capture(cap: RawCapture) -> str:
+    """Escribe la captura al spool (atómico: .tmp + replace). Sin red."""
+    key = remote_key(cap)
+    dest = SPOOL_DIR / key
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_bytes(cap.to_csv().encode("utf-8"))
+    os.replace(tmp, dest)
+    return key
+
+
+def _enforce_spool_cap(max_mb: float) -> int:
+    """Si el spool supera max_mb, descarta los MÁS VIEJOS (red caída semanas)."""
+    files = _spool_files()
+    total = sum(f.stat().st_size for f in files)
+    limit = max_mb * 1024 * 1024
+    dropped = 0
+    for f in files:
+        if total <= limit:
+            break
+        total -= f.stat().st_size
+        log.warning("SPOOL lleno (>%.0f MB): descarto el más viejo %s",
+                    max_mb, _key_of(f))
+        f.unlink(missing_ok=True)
+        dropped += 1
+    return dropped
+
+
+def drain_spool(client, max_attempts: int = SPOOL_MAX_ATTEMPTS,
+                stop_after: int = SPOOL_STOP_AFTER) -> dict:
+    """Sube lo pendiente del spool, del más viejo al más nuevo. Borra cada
+    archivo SOLO tras subir OK. Corta tras `stop_after` fallos seguidos (red
+    caída → no colgar el ciclo de 5 min); lo que queda sube en el próximo."""
+    st = {"uploaded": 0, "failed": 0, "quarantined": 0, "keys": [],
+          "pending": 0}
+    streak = 0
+    for f in _spool_files():
+        key = _key_of(f)
+        try:
+            _upload_bytes(client, key, f.read_bytes())
+        except Exception as exc:  # noqa: BLE001
+            st["failed"] += 1
+            streak += 1
+            n = _bump_attempts(key, str(exc)[:500])
+            log.error("FALLO %s (intento %d): %s", key, n, exc)
+            record_upload(key, "failed", str(exc))
+            if n >= max_attempts:
+                bad = SPOOL_DIR / "_failed" / key
+                bad.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(f, bad)
+                st["quarantined"] += 1
+                log.error("CUARENTENA %s tras %d intentos → %s", key, n, bad)
+            if streak >= stop_after:
+                log.warning("Drenado cortado tras %d fallos seguidos (¿red "
+                            "caída?) — se reintenta en el próximo ciclo", streak)
+                break
+            continue
+        streak = 0
+        f.unlink(missing_ok=True)
+        _clear_attempts(key)
+        record_upload(key, "uploaded")
+        st["uploaded"] += 1
+        st["keys"].append(key)
+        log.info("OK %s", key)
+    st["pending"] = len(_spool_files())
+    return st
 
 
 # =========================================================
@@ -613,25 +734,47 @@ def run_once(cfg: dict, source: str = "csv", dry: bool = False) -> dict:
             fresh.append(cap)
         caps = fresh
     stats = {"found": len(caps), "uploaded": 0, "failed": 0, "keys": []}
-    client = None if dry else _supabase(cfg)
+    if dry:
+        for cap in caps:
+            cap.to_csv()  # valida serialización
+            stats["uploaded"] += 1
+            stats["keys"].append(f"(dry) {cap.asset}/{cap.point}")
+        return stats
+
+    # 1) SPOOL primero (sin red): la captura queda a salvo en disco aunque el
+    #    share de la VM se sobrescriba con el export de la próxima hora.
+    spool = cfg.get("spool", {})
+    stats["spooled"] = 0
     for cap in caps:
         try:
-            if dry:
-                cap.to_csv()  # valida serialización
-                key = f"(dry) {cap.asset}/{cap.point}"
-            else:
-                key = upload_capture(client, cap)
-                record_upload(key, "uploaded")
-            set_last(cap.point, cap.captured_at.astimezone(timezone.utc)
-                     .isoformat())
-            stats["uploaded"] += 1
-            stats["keys"].append(key)
-            log.info("OK %s", key)
-        except Exception as exc:  # noqa: BLE001
+            key = spool_capture(cap)
+        except Exception as exc:  # noqa: BLE001 — disco lleno/permiso
             stats["failed"] += 1
-            log.error("FALLO %s/%s: %s", cap.asset, cap.point, exc)
-            if not dry:
-                record_upload(f"{cap.asset}/{cap.point}", "failed", str(exc))
+            log.error("FALLO spool %s/%s: %s", cap.asset, cap.point, exc)
+            continue
+        set_last(cap.point, cap.captured_at.astimezone(timezone.utc).isoformat())
+        stats["spooled"] += 1
+        log.info("SPOOL %s", key)
+    stats["dropped"] = _enforce_spool_cap(float(spool.get("max_mb", SPOOL_MAX_MB)))
+
+    # 2) DRENAR: sube TODO lo pendiente (esta ronda + lo que quedó de caídas).
+    try:
+        client = _supabase(cfg)
+    except Exception as exc:  # noqa: BLE001
+        log.error("Sin cliente Supabase (%s) — queda en spool", exc)
+        stats["failed"] += 1
+        stats["pending"] = len(_spool_files())
+        return stats
+    d = drain_spool(client,
+                    max_attempts=int(spool.get("max_attempts", SPOOL_MAX_ATTEMPTS)),
+                    stop_after=int(spool.get("stop_after", SPOOL_STOP_AFTER)))
+    stats["uploaded"] = d["uploaded"]
+    stats["failed"] += d["failed"]
+    stats["keys"] = d["keys"]
+    stats["pending"] = d["pending"]
+    stats["quarantined"] = d["quarantined"]
+    if d["pending"]:
+        log.warning("SPOOL: %d captura(s) pendientes de subir", d["pending"])
     return stats
 
 
