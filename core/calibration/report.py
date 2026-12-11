@@ -465,6 +465,18 @@ def build_calibration_pdf(*, meta: Dict[str, Any],
         "train_description": meta.get("train_description",
                                       "Curvas de linealidad · API 670"),
     }
+    # Firmas cursivas sobre "Preparado por" / "Aprobado por" (mismo estilo que
+    # los reportes de monitoreo). meta puede traer PNG propios o se generan.
+    if meta.get("signatures", True):
+        try:
+            from core.signature_render import render_signature_png
+            for key, name in (("prepared_sig", report_meta["prepared_by"]),
+                              ("reviewed_sig", report_meta["reviewed_by"])):
+                png = meta.get(key) or render_signature_png(name)
+                if png:
+                    report_meta[key] = png
+        except Exception:  # noqa: BLE001 — sin firma, el reporte sigue
+            pass
     return render_report_pdf(report_meta, body)
 
 

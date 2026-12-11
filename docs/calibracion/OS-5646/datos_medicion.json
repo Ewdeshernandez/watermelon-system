@@ -1,0 +1,318 @@
+{
+  "_instrucciones": "Llenar SOLO lecturas reales. Corriente en mA (multimetro en serie, fuente 24 VDC). Nivel aplicado en in/s pk leido en el 9110D. null = no medido. fondo_escala null = confirmar con hoja de datos.",
+  "fecha_ensayo": "09/12/2026",
+  "condiciones": {
+    "Patrón": "The Modal Shop 9110D — calibrador de vibración portátil con acelerómetro de referencia trazable (patrón primario SIGA)",
+    "Medidor de corriente": "Fluke 789 ProcessMeter — DC 30 mA: ±(0,05 % lect. + 2 díg.)",
+    "Fuente de lazo": "24 VDC",
+    "Señal de ensayo": "Senoidal, 100 Hz (frecuencia de referencia)",
+    "Montaje": "Rosca 1/4-28 sobre cabezal del 9110D",
+    "Temperatura ambiente": "Condiciones de laboratorio, Villavicencio"
+  },
+  "equipos": [
+    {
+      "tag": "XT 7601025 — Cámara Empuje",
+      "fabricante": "Metrix",
+      "modelo": "ST5491E-021-0020-00",
+      "serial": "424018",
+      "fondo_escala": 1.0,
+      "nota": "Placa: 0–1 in/s pk = 4–20 mA; 2–1500 Hz ±3 dB. Con indicador LCD local (in/s pk). Lazo en bornes 2 (+, rojo) y 3 (−, azul).",
+      "fotos": [
+        [
+          "camara_empuje_conjunto.jpg",
+          "XT 7601025 Cámara Empuje — conjunto recibido (codo, transmisor, indicador LCD y tapa)"
+        ],
+        [
+          "camara_empuje_montaje_9110D.jpg",
+          "Montaje de ensayo: transmisor sobre el cabezal del 9110D a 100 Hz, corriente de lazo medida en serie con Fluke 789"
+        ],
+        [
+          "camara_empuje_punto_000.jpg",
+          "Prueba de linealidad — punto 0,00 in/s pk a 100 Hz (9110D y Fluke 789)"
+        ],
+        [
+          "camara_empuje_punto_025.jpg",
+          "Prueba de linealidad — punto 0,25 in/s pk a 100 Hz"
+        ],
+        [
+          "camara_empuje_punto_050.jpg",
+          "Prueba de linealidad — punto 0,50 in/s pk a 100 Hz"
+        ],
+        [
+          "camara_empuje_punto_075.jpg",
+          "Prueba de linealidad — punto 0,75 in/s pk a 100 Hz"
+        ],
+        [
+          "camara_empuje_punto_100_9110D.jpg",
+          "Prueba de linealidad — punto 1,00 in/s pk a 100 Hz (pantalla del 9110D)"
+        ],
+        [
+          "camara_empuje_punto_100_fluke.jpg",
+          "Prueba de linealidad — punto 1,00 in/s pk: corriente de lazo en Fluke 789"
+        ],
+        [
+          "camara_empuje_placa.jpg",
+          "Placa ST5491E-021-0020-00, S/N 424018, 0–1 in/s pk = 4–20 mA"
+        ],
+        [
+          "camara_empuje_bornera.jpg",
+          "Bornera del indicador: lazo en bornes 2 (rojo) y 3 (azul)"
+        ]
+      ],
+      "linealidad": {
+        "nivel_in_s": [
+          0.0,
+          0.25,
+          0.5,
+          0.75,
+          1.0
+        ],
+        "corriente_ma": [
+          4.023,
+          7.997,
+          11.99,
+          15.97,
+          19.89
+        ]
+      },
+      "frecuencia": {
+        "freq_hz": [
+          10,
+          20,
+          50,
+          100,
+          200,
+          500,
+          1000,
+          1500
+        ],
+        "nivel_in_s": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.24,
+          0.12,
+          0.081
+        ],
+        "corriente_ma": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "hallazgos": [
+        "Cámara Empuje (S/N 424018): la salida 4-20 mA responde cerca de la recta teórica en todo el rango. El indicador LCD local presenta una anomalía: muestra segmentos sin formar valores numéricos legibles."
+      ],
+      "recomendaciones": [
+        "Cámara Empuje: diagnosticar o reemplazar el indicador LCD local. La anomalía no afecta la señal 4-20 mA verificada, pero impide la lectura en sitio."
+      ]
+    },
+    {
+      "tag": "XT 7601025 — Motor L.L.",
+      "fabricante": "CTC",
+      "modelo": "LP812-1R2-51C",
+      "serial": "1486",
+      "fondo_escala": 1.0,
+      "nota": "Equipo diferente al indicado en la orden (ST5491E). Rango de ensayo 0–1 in/s pk = 4–20 mA. Alimentación de lazo medida: 25,3 VDC.",
+      "fotos": [
+        [
+          "motor_LL_conjunto.jpg",
+          "XT 7601025 Motor L.L. — conjunto recibido (transmisor CTC LP812, tapa LBY 100, codo, adaptador)"
+        ],
+        [
+          "motor_LL_armado.jpg",
+          "Motor L.L. — conjunto armado tal como se recibió"
+        ],
+        [
+          "motor_LL_punto_000.jpg",
+          "Motor L.L. — montaje sobre el 9110D; prueba de linealidad, punto 0,00 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LL_punto_025.jpg",
+          "Motor L.L. — prueba de linealidad, punto 0,25 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LL_punto_050.jpg",
+          "Motor L.L. — prueba de linealidad, punto 0,50 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LL_punto_075.jpg",
+          "Motor L.L. — prueba de linealidad, punto 0,75 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LL_punto_100.jpg",
+          "Motor L.L. — prueba de linealidad, punto 1,00 in/s pk a 100 Hz"
+        ]
+      ],
+      "linealidad": {
+        "nivel_in_s": [
+          0.0,
+          0.25,
+          0.5,
+          0.75,
+          1.0
+        ],
+        "corriente_ma": [
+          4.087,
+          6.814,
+          9.82,
+          12.807,
+          15.773
+        ]
+      },
+      "frecuencia": {
+        "freq_hz": [
+          10,
+          20,
+          50,
+          100,
+          200,
+          500,
+          1000,
+          1500
+        ],
+        "nivel_in_s": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.24,
+          0.12,
+          0.081
+        ],
+        "corriente_ma": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "condiciones": {
+        "Fuente de lazo": "25,3 VDC (medida)"
+      },
+      "tolerancias": {
+        "zero_tol_ma": 0.4,
+        "point_tol_ma": 2.0
+      },
+      "norma": "Hoja de datos CTC LP812-XXX-51C (4 mA ±10 % · 20 mA ±10 %) + API 670 5.ª ed. como marco de método",
+      "hallazgos": [
+        "Motor L.L. (XT 7601025, S/N 1486): cero correcto (4,087 mA), pero la salida presenta desviación progresiva que crece con la amplitud. A fondo de escala (1,00 in/s pk) entrega 15,773 mA frente a 20,000 mA esperados: −4,23 mA, equivalente a −21,1 % del valor nominal (−26,4 % del span), fuera de la tolerancia ±10 % del fabricante. Ganancia efectiva ≈ 11,7 mA/(in/s) frente a 16 mA/(in/s) nominal. NO CUMPLE."
+      ],
+      "recomendaciones": [
+        "Motor L.L. (XT 7601025, S/N 1486): cambiar el sensor para dar cumplimiento a la norma API 670. Su salida subestima la vibración real en ≈ 26 % a fondo de escala, lo que retrasa alarmas y disparos, y el LP812 no admite ajuste en campo."
+      ]
+    },
+    {
+      "tag": "XT 7601027 — Motor L.A.",
+      "fabricante": "CTC",
+      "modelo": "LP812-1R2-51C",
+      "serial": "1486",
+      "fondo_escala": 1.0,
+      "nota": "Equipo diferente al indicado en la orden (ST5491E). Rango de ensayo 0–1 in/s pk = 4–20 mA. Alimentación de lazo medida: 25,3 VDC.",
+      "fotos": [
+        [
+          "motor_LA_conjunto.jpg",
+          "XT 7601027 Motor L.A. — conjunto recibido (transmisor CTC LP812, tapa LBY 100, adaptador)"
+        ],
+        [
+          "motor_LA_montaje_9110D.jpg",
+          "Montaje de ensayo: CTC LP812 (Motor L.A.) sobre el cabezal del 9110D, corriente de lazo en serie con Fluke 789"
+        ],
+        [
+          "motor_LA_punto_000.jpg",
+          "Motor L.A. — prueba de linealidad, punto 0,00 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LA_punto_025.jpg",
+          "Motor L.A. — prueba de linealidad, punto 0,25 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LA_punto_050.jpg",
+          "Motor L.A. — prueba de linealidad, punto 0,50 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LA_punto_075.jpg",
+          "Motor L.A. — prueba de linealidad, punto 0,75 in/s pk a 100 Hz"
+        ],
+        [
+          "motor_LA_punto_100.jpg",
+          "Motor L.A. — prueba de linealidad, punto 1,00 in/s pk a 100 Hz"
+        ]
+      ],
+      "linealidad": {
+        "nivel_in_s": [
+          0.0,
+          0.25,
+          0.5,
+          0.75,
+          1.0
+        ],
+        "corriente_ma": [
+          4.096,
+          7.015,
+          10.085,
+          13.356,
+          16.24
+        ]
+      },
+      "frecuencia": {
+        "freq_hz": [
+          10,
+          20,
+          50,
+          100,
+          200,
+          500,
+          1000,
+          1500
+        ],
+        "nivel_in_s": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.24,
+          0.12,
+          0.081
+        ],
+        "corriente_ma": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "hallazgos": [
+        "Motor L.A. (XT 7601027, S/N 1486): cero correcto (4,096 mA), pero la salida presenta desviación progresiva que crece con la amplitud. A fondo de escala (1,00 in/s pk) entrega 16,240 mA frente a 20,000 mA esperados: −3,76 mA, equivalente a −18,8 % del valor esperado (−23,5 % del span), fuera de la tolerancia ±10 % del fabricante. Ganancia efectiva ≈ 12,1 mA/(in/s) frente a 16 mA/(in/s) nominal. NO CUMPLE."
+      ],
+      "recomendaciones": [
+        "Motor L.A. (XT 7601027, S/N 1486): cambiar el sensor para dar cumplimiento a la norma API 670. Su salida subestima la vibración real en ≈ 24 % a fondo de escala, lo que retrasa alarmas y disparos, y el LP812 no admite ajuste en campo."
+      ],
+      "condiciones": {
+        "Fuente de lazo": "25,3 VDC (medida)"
+      },
+      "tolerancias": {
+        "zero_tol_ma": 0.4,
+        "point_tol_ma": 2.0
+      },
+      "norma": "Hoja de datos CTC LP812-XXX-51C (4 mA ±10 % · 20 mA ±10 %) + API 670 5.ª ed. como marco de método"
+    }
+  ]
+}
