@@ -1194,6 +1194,23 @@ def _activate_sheet(win, sheet_name: str, cfg: dict | None = None) -> bool:
             log.info("pestaña '%s' activada @ (%d,%d)", sheet_name, cx, cy)
             print("SHEET '%s': activada @ (%d,%d)" % (sheet_name, cx, cy))
             return True
+    # 2º camino: PLANTILLA de imagen de la pestaña (templates/tab_<hoja>.png,
+    # capturar con --maketpl). Encuentra la pestaña esté donde esté → inmune a
+    # que alguien (o el ⚡ Quick) corra las pestañas. Si la plantilla EXISTE pero
+    # no aparece en pantalla, NO se clica a ciegas: mejor abortar que clicar en
+    # la '×' de otra hoja o en el ⚡ y desordenar System1.
+    slug = "tab_" + "".join(ch if ch.isalnum() else "_" for ch in target)
+    if (TPL_DIR / f"{slug}.png").exists():
+        if _menu_click_by_template(slug, thr=0.85):
+            time.sleep(1.2)
+            log.info("pestaña '%s' activada por plantilla %s", sheet_name, slug)
+            print("SHEET '%s': activada por plantilla %s" % (sheet_name, slug))
+            return True
+        log.warning("pestaña '%s': plantilla %s NO encontrada → no clico a ciegas",
+                    sheet_name, slug)
+        print("SHEET '%s': plantilla %s NO encontrada, aborto (sin clic a ciegas)"
+              % (sheet_name, slug))
+        return False
     # fallback: coordenada de pantalla (config o default validado en vivo).
     # System1 no expone el tab por UIA, así que ESTE es el camino normal.
     xy = (cfg or {}).get("rpa", {}).get("sheet_xy") or DEFAULT_SHEET_XY
@@ -1270,8 +1287,10 @@ def export_all(cfg: dict, out_dir: str, sheet: str | None = None,
     try:
         app, win = _connect()
         _dismiss_dialogs(app)                 # cierra Save As colgado previo
-        if sheet:
-            _activate_sheet(win, sheet, cfg)
+        if sheet and not _activate_sheet(win, sheet, cfg):
+            print("EXPORTALL: hoja '%s' no activable → aborto sin clicar "
+                  "gráficas" % sheet)
+            return 2
     except Exception as exc:  # noqa: BLE001
         log.warning("preparación de hoja falló: %s", exc)
     # Reintenta los canales FALLIDOS hasta 3 pasadas. Tras un reinicio System1
@@ -1284,7 +1303,11 @@ def export_all(cfg: dict, out_dir: str, sheet: str | None = None,
     # Posiciones X candidatas de la sub-pestaña de export. Si alguien arrastró la
     # pestaña (Export CSV1 ↔ CSV2 ↔ GearBox…), el robot cicla por TODAS hasta que
     # el canal probado coincida. Configurable: cfg[rpa].sheet_xy_candidates.
-    _cand_x = list(rpa.get("sheet_xy_candidates", [357, 472, 272, 445]))
+    # 2026-12-25: por defecto SIN candidatas. Ciclar posiciones a ciegas (272 =
+    # botón ⚡ Quick, 445 = borde/'×' entre pestañas) desordenaba las hojas de
+    # System1 y encadenaba cruces (BRG1/GB4 perdidos dic-2026). Ante un cruce se
+    # ABORTA la hoja de inmediato; solo se cicla si cfg[rpa] lo pide explícito.
+    _cand_x = list(rpa.get("sheet_xy_candidates", []))
     _cur0 = (cfg.get("rpa", {}) or {}).get("sheet_xy") or DEFAULT_SHEET_XY
     _tab_y = int(_cur0[1])
     # arranca por la coord actual; luego las candidatas que no sean esa
