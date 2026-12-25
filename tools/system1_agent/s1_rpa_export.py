@@ -1307,7 +1307,11 @@ def export_all(cfg: dict, out_dir: str, sheet: str | None = None,
     # botón ⚡ Quick, 445 = borde/'×' entre pestañas) desordenaba las hojas de
     # System1 y encadenaba cruces (BRG1/GB4 perdidos dic-2026). Ante un cruce se
     # ABORTA la hoja de inmediato; solo se cicla si cfg[rpa] lo pide explícito.
-    _cand_x = list(rpa.get("sheet_xy_candidates", []))
+    # System1 INVIERTE el orden de las pestañas Export CSV1/CSV2 durante el
+    # export (visto en vivo 25-dic). Por eso sí se prueban los CENTROS de las
+    # dos pestañas de export (357 y 472 en el guest de SGT300B) — seguros, no
+    # caen en la '×' ni en el ⚡. Nunca más 272/445.
+    _cand_x = list(rpa.get("sheet_xy_candidates", [357, 472]))
     _cur0 = (cfg.get("rpa", {}) or {}).get("sheet_xy") or DEFAULT_SHEET_XY
     _tab_y = int(_cur0[1])
     # arranca por la coord actual; luego las candidatas que no sean esa
